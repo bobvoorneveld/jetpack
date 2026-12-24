@@ -1,36 +1,38 @@
-# Jetpack — je persoonlijke ontdekkingskompas
+# Jetpack — your personal exploration compass
 
-Jetpack helpt je om op eigen kracht nieuwe plekken te ontdekken. Op weg naar huis zie je dat een straat achter het kanaal nog wit is op je kaart. Je kiest zelf of je vandaag de brug oversteekt. Ook als je dat pas volgend jaar doet, blijft alles wat je eerder ontdekte van jou.
+On your way home, you notice a street across the canal that is still blank on your map. Do you cross the bridge today? Take the detour or save it for next year. Your discoveries are yours to keep.
 
-Het doel is persoonlijke groei door beweging en nieuwsgierigheid, zonder ranglijst, verplichte route of dagelijkse reeks. Wandelen, fietsen, rollen of varen: de bedoeling is zonder auto, de gebruiker bepaalt zelf welke verplaatsingen meetellen. De kaart begint leeg, zonder historische import.
+Jetpack encourages movement and curiosity, not competition. Walk, ride, roll or paddle. The idea is to explore without a car, but you decide which trips count. There are no leaderboards, prescribed routes or streaks to maintain. Everyone starts with a blank map, without historical imports.
 
-## Twee onafhankelijke kaarten
+**Status:** design and local iOS prototype. No public app release yet.
 
-- **Sector** — grote zeshoek, beoogde schaal van een Squadrat.
-- **Spark** — kleine zeshoek, beoogde schaal van een Squadratinho. Geen fijnere laag.
-- **Galaxy** — voorstel naar analogie van een Yard: de grootste aaneengesloten kern op één kaart. Een cel hoort bij de kern als zijzelf en al haar directe buren bezocht zijn. Alleen gedeelde zijden verbinden kerncellen. We berekenen een Sector Galaxy en een Spark Galaxy apart. Een smalle verbinding kan dus twee bezochte gebieden verbinden zonder hun kernen te verbinden. Een Galaxy is geen derde schaalniveau.
+## JetGrid
 
-Een bezochte Sector hoeft niet gevuld te zijn met Sparks. Beide kaarten volgen de oorspronkelijke track, niet elkaars cellen. De exacte rastermaten en de Galaxy-definitie zijn nog te bevestigen.
+Two independent layers of regular hexagons use Web Mercator and axial coordinates. Both origins are at the Martinitoren in Groningen (53.21938073° N, 6.56821468° E).
 
-## Eerste versie: zelfstandig op iPhone
+- A **Sector** is a large hexagon, roughly the area of a Squadrat.
+- A **Spark** is a small hexagon, roughly the area of a Squadratinho. There is no finer layer.
+- An **Island** is a connected group of visited cells that share edges on one layer.
+- A **Galaxy** is the proposed largest connected core of an Island. A core cell and all its immediate neighbors must have been visited. A narrow bridge can join two Islands without connecting their cores. Compute Galaxies separately for each layer.
+- A **Mission** is a recorded trip. Your **Universe** is your personal map across both layers.
 
-1. Start, pauzeer, hervat en stop handmatig. Geen automatische pauze. Buiten een actieve opname telt beweging niet mee.
-2. Bewaar de track lokaal. Verbind opeenvolgende geldige gps-punten binnen hetzelfde ononderbroken traject. Elke cel die de lijn raakt telt mee, ook aan een rand of hoek en zonder meetpunt in die cel. Trek geen lijn over een pauze of tussen ritten. Nog te bepalen: wanneer signaalverlies een segment onderbreekt.
-3. Toon op de gekozen laag de dichtstbijzijnde onbekende cel, ook achter je. Selecteer op hemelsbrede afstand tot de rand; wijs naar het middelpunt. Toon daarnaast een kleine honingraatkaart. De pijl is geen routeadvies.
-4. Bewaar voortgang offline, ook na herstart. Synchroniseer periodiek zodra er verbinding is. Bewaar originele tracks permanent op de server en toon beide kaarten privé. Een herhaalde upload mag geen dubbele rit opleveren.
+One Sector has the projected area of 64 Sparks. This is an area ratio, not a nesting rule. Both layers follow the original track. You never need to fill a Sector with Sparks to discover it.
 
-## Eerste praktijktest
+## How a Mission works
 
-Loop zonder internet een blokje om. Passeer een Spark tussen twee meetpunten, pauzeer, verplaats je en hervat. Controleer dat de eerste Spark telt maar de sprong tijdens de pauze niet. Herstart offline, synchroniseer daarna tweemaal en vergelijk beide kaarten met de server.
+1. Start, pause, resume and stop manually. No movement-based auto-pause. Only active recording counts.
+2. Save the original track locally. Connect consecutive valid GPS fixes within each uninterrupted segment. Count every cell touched by the line, even at a corner or edge, including cells with no fix inside. Never bridge pauses or trips. The signal-loss policy still needs field testing.
+3. On the selected layer, find the nearest unexplored cell, even behind you. Show distance to its nearest edge and point toward its center alongside a small honeycomb map. This is a bearing, not a route.
+4. Keep discoveries available offline across restarts. The planned sync service will upload periodically, preserve original tracks and show both maps privately. Retrying an upload must not duplicate a trip.
 
-## Vervolgrichting
+## First field test
 
-De app werkt zonder hardware. Een ESP32-S3 kan via Bluetooth en de iPhone synchroniseren; de zelfstandige LilyGO-variant via mobiele data. Laat alle clients dezelfde voorbeeldtracks verwerken. Test vooral randen, hoeken, pauzes en overlappende ritten. Gebruik synthetische testtracks in Git, nooit persoonlijke locatiegegevens.
+Walk a block offline. Cross a Spark between fixes, pause, move and resume. Check that the Spark counts but the jump during the pause does not. Restart offline and check the map. Once sync is available, upload twice and compare both layers with the server.
 
-## Technische keuzes
+## Architecture and contributions
 
-Eén repository voor de iOS-app, gedeelde Swift-code, de Hummingbird-API en de firmware. De server gebruikt PostgreSQL met PostGIS. Het raster kiezen we na een schaalvergelijking in Groningen. Dit document beschrijft het ontwerp; er is nog geen werkende release.
+The iPhone app works independently of dedicated hardware. Jetpack Lite will connect an ESP32-S3 to the phone via Bluetooth. Jetpack Pro will use a cellular LilyGO board. The planned monorepo covers iOS, shared Swift logic, a Hummingbird API backed by PostgreSQL/PostGIS, and firmware.
 
-## Woordenlijst
+Use English for code, commits, issues and documentation. English is the app’s source language, with Dutch localization. Test all clients with the same synthetic traces, especially corners, edges, pauses and overlapping trips. Never commit personal location data or credentials.
 
-Een **Mission** is één opgenomen tocht. Een **Island** is een aaneengesloten groep bezochte cellen op één schaal, ook zonder volledig omringde kern. Je **Universe** is je hele persoonlijke kaart op beide schalen. De broncode is openbaar, je tracks zijn dat niet.
+[Roadmap and issues](https://github.com/bobvoorneveld/jetpack/issues) · [MIT license](LICENSE)
