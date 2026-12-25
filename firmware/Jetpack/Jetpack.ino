@@ -1,0 +1,102 @@
+// Jetpack | First Fix — ESP32S3 Dev Module, USB-to-UART programming port.
+#include "Pulse.h"
+#include "GpsInput.h"
+#include <cstdio>
+#include <cstring>
+#ifdef ARDUINO
+#include <SPI.h>
+#include <Adafruit_GC9A01A.h>
+#endif
+HardwareSerial gpsPort(1);
+GpsInput gpsInput;
+
+// Keep all signals on the 3V3 side of the board.
+constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
+Adafruit_GC9A01A screenTFT(&SPI, lcdDC, lcdCS, lcdRST);
+constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
+
+void showGps(uint32_t now) {
+  static const char* previous=nullptr;
+  static char counts[24]{}, signal[24]{};
+  char label[24], strength[24];
+  std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
+  std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
+  const char* status=gpsInput.status(now);
+  if (previous && !std::strcmp(previous,status) && !std::strcmp(counts,label) && !std::strcmp(signal,strength)) return;
+  previous=status;
+  std::strcpy(counts,label);
+  std::strcpy(signal,strength);
+  screenTFT.fillRect(20,117,200,21,spaceColor);
+  screenTFT.fillRect(30,140,180,18,spaceColor);
+  screenTFT.fillRect(48,161,144,18,spaceColor);
+  screenTFT.setTextSize(2);
+  screenTFT.setTextColor(iceColor);
+  screenTFT.setCursor((240-static_cast<int>(std::strlen(status))*12)/2,122);
+  screenTFT.print(status);
+  screenTFT.setCursor((240-static_cast<int>(std::strlen(label))*12)/2,141);
+  screenTFT.print(label);
+  screenTFT.setCursor((240-static_cast<int>(std::strlen(strength))*12)/2,162);
+  screenTFT.print(strength);
+}
+
+void setup() {
+  rgbLedWrite(48, 0, 0, 0);
+  Serial.begin(115200);
+  Serial.print("Jetpack v0.3.1 First Fix | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  gpsPort.begin(9600, SERIAL_8N1, 4, -1);
+  SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
+  screenTFT.begin(8000000);
+  screenTFT.fillScreen(spaceColor);
+  screenTFT.fillTriangle(120,32,90,82,120,70,0xFFFF);
+  screenTFT.fillTriangle(120,32,150,82,120,70,iceColor);
+  screenTFT.setTextSize(2);
+  screenTFT.setTextColor(0xFFFF);
+  screenTFT.setCursor(78,92);
+  screenTFT.print("JETPACK");
+  screenTFT.setTextSize(2);
+  screenTFT.setTextColor(iceColor);
+  screenTFT.setCursor(84,186);
+  screenTFT.print("v0.3.1");
+  showGps(millis());
+}
+
+// Animate only the perimeter, without clearing the logo.
+void orbit(unsigned long now) {
+  static int last = -1;
+  const int step = (now % 3000) / 125;
+  if (last == step) return;
+  last = step;
+  const int offset[] = {0,28,55,78,95,106,110,106,95,78,55,28,0,-28,-55,-78,-95,-106,-110,-106,-95,-78,-55,-28};
+  for (int i=0; i<24; ++i) {
+    const int age = (step + 24 - i) % 24;
+    screenTFT.fillCircle(120 + offset[i], 120 - offset[(i+6)%24], 3,
+                         age == 0 ? 0xFFFF : age < 5 ? iceColor : 0x11C8);
+  }
+}
+
+void loop() {
+  orbit(millis());
+  static uint32_t lastReport = 0;
+  const uint32_t now = millis();
+  // Bound work per iteration so a noisy UART cannot starve the display.
+  for (unsigned remaining=128; remaining && gpsPort.available()>0; --remaining) {
+    const int value=gpsPort.read();
+    if (value<0) break;
+    gpsInput.ingest(static_cast<char>(value),now);
+  }
+  gpsInput.sky.expire(now);
+  showGps(now);
+  if (uint32_t(now - lastReport) >= 1000) {
+    lastReport = now;
+    const gps::Fix fix=gpsInput.fix(now);
+    char report[208];
+    std::snprintf(report,sizeof report,
+      "GPS status=%s bytes=%lu accepted=%lu ignored=%lu errors=%lu satellites=%s view=%s peak_dBHz=%s fix=%s\n",
+      gpsInput.status(now),static_cast<unsigned long>(gpsInput.bytes),
+      static_cast<unsigned long>(gpsInput.accepted),static_cast<unsigned long>(gpsInput.ignored),
+      static_cast<unsigned long>(gpsInput.errors),
+      gpsInput.used(now),gpsInput.sky.view,gpsInput.sky.peak,fix.valid ? "yes" : "no");
+    Serial.print(report);
+  }
+  delay(20);
+}
