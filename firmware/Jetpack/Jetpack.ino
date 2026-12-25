@@ -1,6 +1,5 @@
 // Jetpack | First Mission — ESP32S3 Dev Module, USB-to-UART programming port.
 #include "MissionBench.h"
-#include "Pulse.h"
 #include "GpsInput.h"
 #include <cstdio>
 #include <cstring>
@@ -17,14 +16,16 @@ constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
 Adafruit_GC9A01A screenTFT(&SPI, lcdDC, lcdCS, lcdRST);
 constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
 
-void showGps(uint32_t now) {
+void showStatus(uint32_t now) {
   static const char* previous=nullptr;
   static char counts[24]{}, signal[24]{};
   char label[24], strength[24];
-  std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
-  std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
-  const char* status=gpsInput.status(now);
-  if (bench.mode!=MissionBench::live) {
+  const char* status;
+  if (bench.mode==MissionBench::live) {
+    status=gpsInput.status(now);
+    std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
+    std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
+  } else {
     status=bench.status();
     std::snprintf(label,sizeof label,"%u POINTS",bench.points);
     std::snprintf(strength,sizeof strength,"%u m",bench.meters);
@@ -65,7 +66,7 @@ void setup() {
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
   screenTFT.print("v0.4.0");
-  showGps(millis());
+  showStatus(millis());
 }
 
 // Animate only the perimeter, without clearing the logo.
@@ -94,7 +95,7 @@ void loop() {
   }
   gpsInput.sky.expire(now);
   bench.tick(now);
-  showGps(now);
+  showStatus(now);
   if (uint32_t(now - lastReport) >= 1000) {
     lastReport = now;
     const gps::Fix fix=gpsInput.fix(now);

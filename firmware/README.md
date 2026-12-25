@@ -70,4 +70,4 @@ for src in tests/*.cpp gps/tests/*.cpp wifi/tests/*.cpp; do
 done
 ```
 
-The old standalone pulse helper test remains as historical utility coverage; its success does not mean the physical RGB LED is enabled. Both GPS integration/framer tests also passed AddressSanitizer and UndefinedBehaviorSanitizer. Target compilation passed with **351281 bytes program / 24656 bytes globals** on the first successful build. Native screen readability, serial output on the real port, GPS supply/logic, outdoor fix, antenna and signal-loss behavior remain physical checks. No serial port was opened to capture real locations, and nothing was flashed.
+The original First Fix GPS integration/framer tests also passed AddressSanitizer and UndefinedBehaviorSanitizer. Indoor testing confirmed UART reception and the GPS search display, not an outdoor fix. The mission simulation and flash report still need physical verification.
