@@ -1,0 +1,29 @@
+{
+  "name": "jetpack-web",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test/*.mjs",
+    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite --host 127.0.0.1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "vue": "^3.5.48"
+  },
+  "devDependencies": {
+    "@sparticuz/chromium": "^158.0.1",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "playwright-core": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vue-tsc": "^3.4.4"
+  }
+}
