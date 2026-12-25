@@ -16,6 +16,18 @@ struct Console {
   void print(const char* s) { text+=s; }
   void println(int n) { text+=std::to_string(n)+"\n"; }
 } Serial;
+// One sentinel pixel per label, so we can inspect the actual SPI strips
+// without reproducing Adafruit's font on the host.
+struct GFXcanvas1 {
+  uint8_t bits[24*30]{};
+  int x=0;
+  GFXcanvas1(int w,int h) { assert(w==240 && h==24); }
+  uint8_t* getBuffer() { return bits; }
+  void fillScreen(int) { std::memset(bits,0,sizeof bits); }
+  void setTextColor(int) {} void setTextSize(int) {} void setTextWrap(bool) {}
+  void setCursor(int left,int y) { assert(y==0); x=left; }
+  void print(const char*) { bits[x/8]|=0x80>>(x%8); }
+};
 std::uint32_t clockNow=1500;
 unsigned long millis() { return clockNow; }
 void delay(int) {}
@@ -38,7 +50,7 @@ struct Panel {
   void fillRect(int,int,int,int,int) { ++clears; }
   void fillTriangle(int,int,int,int,int,int,int) {++triangles;}
   void fillCircle(int,int,int,int) {++dots;}
-  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.5.0");}
+  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.5.1");}
 };
 struct Adafruit_GC9A01A : Panel {
   Adafruit_GC9A01A(Bus*,int d,int c,int r):Panel{d,c,r,0,0,0,false,false,{}} {probe=this;}

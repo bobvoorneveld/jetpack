@@ -1,6 +1,9 @@
 #pragma once
 #include "Replay.h"
 #include "SimMap.h"
+#ifdef ARDUINO
+#include <Adafruit_GFX.h>
+#endif
 
 namespace replay {
 // North stays up. Axial hex coordinates (q,r) become screen-aligned grid
@@ -77,7 +80,30 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   dirty=false; painted=now;
   float speed; Point p=current(speed); Edge edge(p);
   raster(p);
-  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF};
+  // Printing after the map leaves a visible blank interval on every refresh.
+  // Reuse one 1-bit line (8 rows at size 3) and stamp only the glyphs onto
+  // the indexed map before sending any strips. The background stays visible.
+  static GFXcanvas1 mask(240,24);
+  auto labels=[&](auto& target,bool stencil) {
+    auto label=[&](int y,int size,const char* s) {
+      if (stencil) mask.fillScreen(0);
+      target.setTextColor(stencil?1:0xffff);
+      target.setTextSize(size);
+      target.setCursor(120-3*size*int(std::strlen(s)),stencil?0:y);
+      target.print(s);
+      if (!stencil) return;
+      const auto* bits=mask.getBuffer();
+      for (int i=0;i<240*8*size;++i)
+        if (bits[i/8] & (0x80>>(i%8))) simmap::map[y*240+i]=4;
+    };
+    char text[48];
+    std::snprintf(text,sizeof text,"RIDE %s",status()); label(34,2,text);
+    std::snprintf(text,sizeof text,"%.1f KM/H",double(speed)); label(55,2,text);
+    std::snprintf(text,sizeof text,"%ld m",lroundf(edge.d*p.scale)); label(157,3,text);
+    std::snprintf(text,sizeof text,"%.2f KM  %u SP  %u SEC",p.mm()/1e6,seen,large); label(190,1,text);
+  };
+  if (mask.getBuffer()) { mask.setTextWrap(false); labels(mask,true); }
+  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF,0xffff};
   static uint16_t strip[1440];
   // Expand palette indices to display colors six rows at a time so we do
   // not need a second full-screen buffer for the rim, arrow and marker.
@@ -92,14 +118,6 @@ template<class Display> void draw(Display& panel,uint32_t now) {
     }
     panel.drawRGBBitmap(0,top,strip,240,6);
   }
-  auto label=[&](int y,int size,const char* s) {
-    panel.setTextColor(0xffff); panel.setTextSize(size);
-    panel.setCursor(120-3*size*int(std::strlen(s)),y); panel.print(s);
-  };
-  char text[48];
-  std::snprintf(text,sizeof text,"RIDE %s",status()); label(34,2,text);
-  std::snprintf(text,sizeof text,"%.1f KM/H",double(speed)); label(55,2,text);
-  std::snprintf(text,sizeof text,"%ld m",lroundf(edge.d*p.scale)); label(157,3,text);
-  std::snprintf(text,sizeof text,"%.2f KM  %u SP  %u SEC",p.mm()/1e6,seen,large); label(190,1,text);
+  if (!mask.getBuffer()) labels(panel,false); // Low-memory fallback only.
 }
 }

@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #43 and #44. **v0.5.0 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.5.1 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
