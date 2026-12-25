@@ -1,6 +1,12 @@
-# First Fix bench firmware
+# First Mission bench firmware
 
-Refs #43. Version **v0.3.1 First Fix**. Developed and cross-compiled on the maintainer's Mac using the existing Arduino IDE installation. No upload or physical GPS acceptance is implied by these checks.
+Refs #43 and #44. **v0.4.0 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+
+- `sim` starts a synthetic five-metre-per-tick ride in RAM. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation. It ends automatically after 120 ticks, including paused ticks.
+- `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
+- `flash` repeats the read-only startup report in bytes. `DEFAULT` means the expected OTA and data partition sizes and offsets were found with sufficient reported flash. `BLOCKED` means unknown or different. Neither result proves writable capacity or safe persistence.
+
+No track storage, sync, Wi-Fi setup or hardware acceptance in this sketch. Host tests initially failed for missing flash reporting and simulation output, then passed with the bench implementation.
 
 ## Wiring and build
 

@@ -1,0 +1,21 @@
+#include "BenchHarness.h"
+#include "../Jetpack/Jetpack.ino"
+void step(const char* input,const char* expected) {
+  Serial.input=input; Serial.text.clear(); clockNow+=1000; loop();
+  if (!contains(Serial.text,expected)) {puts(expected); std::exit(1);}
+  assert(contains(Serial.text,"fix=no"));
+}
+int main() {
+  setup(); step("sim\n","SIM RUN points=1 meters=0");
+  assert(screenTFT.text[screenTFT.text.size()-3]=="SIM RUN");
+  step("","SIM RUN points=2 meters=5");
+  step("pause\r\n","SIM PAUSE points=2 meters=5");
+  step("","SIM PAUSE points=2 meters=5");
+  step("resume\n","SIM RUN points=3 meters=5");
+  step("","SIM RUN points=4 meters=10");
+  step("stop\n","SIM END points=4 meters=10");
+  step("gps\n","NO GPS DATA"); assert(!contains(Serial.text,"SIM"));
+  step("flash\n","layout=BLOCKED");
+  step("invalidoversizedsim\n","NO GPS DATA"); assert(!contains(Serial.text,"SIM"));
+  puts("PASS: simulated route, pause gap, stop and GPS return");
+}

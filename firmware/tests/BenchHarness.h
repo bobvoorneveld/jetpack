@@ -7,6 +7,9 @@
 #include <vector>
 
 struct Console {
+  std::string input;
+  int available() { return !input.empty(); }
+  int read() { int c=input.front(); input.erase(0,1); return c; }
   unsigned long baud=0;
   std::string text;
   void begin(unsigned long b) { baud=b; }
@@ -28,7 +31,7 @@ struct Panel {
   void fillRect(int,int,int,int,int) { ++clears; }
   void fillTriangle(int,int,int,int,int,int,int) {++triangles;}
   void fillCircle(int,int,int,int) {++dots;}
-  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.3.1");}
+  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.4.0");}
 };
 struct Adafruit_GC9A01A : Panel {
   Adafruit_GC9A01A(Bus*,int d,int c,int r):Panel{d,c,r,0,0,0,false,false,{}} {probe=this;}

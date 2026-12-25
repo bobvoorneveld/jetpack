@@ -1,4 +1,5 @@
-// Jetpack | First Fix — ESP32S3 Dev Module, USB-to-UART programming port.
+// Jetpack | First Mission — ESP32S3 Dev Module, USB-to-UART programming port.
+#include "MissionBench.h"
 #include "Pulse.h"
 #include "GpsInput.h"
 #include <cstdio>
@@ -9,6 +10,7 @@
 #endif
 HardwareSerial gpsPort(1);
 GpsInput gpsInput;
+MissionBench bench;
 
 // Keep all signals on the 3V3 side of the board.
 constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
@@ -22,6 +24,11 @@ void showGps(uint32_t now) {
   std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
   std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
   const char* status=gpsInput.status(now);
+  if (bench.mode!=MissionBench::live) {
+    status=bench.status();
+    std::snprintf(label,sizeof label,"%u POINTS",bench.points);
+    std::snprintf(strength,sizeof strength,"%u m",bench.meters);
+  }
   if (previous && !std::strcmp(previous,status) && !std::strcmp(counts,label) && !std::strcmp(signal,strength)) return;
   previous=status;
   std::strcpy(counts,label);
@@ -42,7 +49,8 @@ void showGps(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.3.1 First Fix | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.4.0 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  reportFlash();
   gpsPort.begin(9600, SERIAL_8N1, 4, -1);
   SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
   screenTFT.begin(8000000);
@@ -56,7 +64,7 @@ void setup() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.3.1");
+  screenTFT.print("v0.4.0");
   showGps(millis());
 }
 
@@ -85,6 +93,7 @@ void loop() {
     gpsInput.ingest(static_cast<char>(value),now);
   }
   gpsInput.sky.expire(now);
+  bench.tick(now);
   showGps(now);
   if (uint32_t(now - lastReport) >= 1000) {
     lastReport = now;
@@ -97,6 +106,10 @@ void loop() {
       static_cast<unsigned long>(gpsInput.errors),
       gpsInput.used(now),gpsInput.sky.view,gpsInput.sky.peak,fix.valid ? "yes" : "no");
     Serial.print(report);
+    if (bench.mode!=MissionBench::live) {
+      std::snprintf(report,sizeof report,"%s points=%u meters=%u\n",bench.status(),bench.points,bench.meters);
+      Serial.print(report);
+    }
   }
   delay(20);
 }
