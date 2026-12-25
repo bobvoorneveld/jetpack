@@ -4,6 +4,8 @@
 
 // Synthetic fixture only: six 40 m legs. No pre-filled cells.
 namespace simmap {
+// Both map modes reuse this pixel buffer. Values select grid, visited cell,
+// unvisited cell or trail; the buffer is rebuilt, never saved as visit data.
 inline uint8_t map[240*240];
 struct Cell { int q,r; };
 constexpr Cell neighbors[]={{0,-1},{1,-1},{1,0},{0,1},{-1,1},{-1,0}};
@@ -64,6 +66,8 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
       }
     }
     for (int s=0;s<48;++s) {
+      // Trail bits follow the original loop, not the camera. Undo the leg
+      // offset so previously ridden segments rotate with their hexes.
       if (!(trail & (1ULL<<s))) continue;
       int leg=(s/8+6-scene.turn)%6;
       auto a=neighbors[leg], b=neighbors[(leg+1)%6];
@@ -89,6 +93,8 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
       if (r2>119*119) {p=0; continue;}
       if (r2>=113*113) p=r2<116*116 ? 0x44D4 : 0x0884;
       else {
+        // Work backwards from each screen pixel to the source map. Forward
+        // rotation would leave holes where rounded pixels miss a destination.
         int u=120+lroundf(cs*x-sn*y), v=120+lroundf(sn*x+cs*y);
         p=palette[map[v*240+u]];
       }

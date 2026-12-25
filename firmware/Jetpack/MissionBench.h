@@ -10,6 +10,8 @@
 #endif
 
 inline void reportFlash() {
+  // Compare the physical chip with the layout selected at build time.
+  // Partition sizes are capacities, not free space. This probe writes nothing.
   uint32_t physical=0, configured=0, a=0, b=0, data=0;
   bool known=false;
 #ifdef ARDUINO
@@ -35,6 +37,9 @@ inline void reportFlash() {
   Serial.print(text);
 }
 
+// Only the built-in loop uses these bits: one per cell, shared across laps.
+// NVS is the ESP32's persistent key-value store. Replay has a separate key
+// space, so a lap cannot reveal cells on an uploaded route.
 struct Visits {
   uint8_t bits[32]{};
   bool has(unsigned i) const {return bits[i/8] & (1u<<(i%8));}
@@ -64,6 +69,8 @@ struct Visits {
 #endif
   }
   bool mark(unsigned i) {
+    // Avoid a flash write on revisits. Publish a new bit to the display
+    // only after the updated copy has been saved successfully.
     if (has(i)) return true;
     Visits next=*this;
     next.bits[i/8]|=1u<<(i%8);
@@ -87,6 +94,8 @@ struct MissionBench {
     return mode==running ? "SIM RUN" : mode==paused ? "SIM PAUSE" : "SIM END";
   }
   void command(uint32_t now) {
+    // reset clears both sets of bench visits, not the entire device. The
+    // two writes are separate: a failure can leave only the first cleared.
     if (!std::strcmp(line,"reset")) {
       Visits empty;
       if (!empty.transfer(true) || !replay::clear()) {Serial.print("RESET FAILED\n"); return;}
@@ -95,6 +104,8 @@ struct MissionBench {
       return;
     }
     if (replay::command(line,now)) {
+      // Here live means the synthetic loop is idle. An active replay still
+      // takes precedence over the GPS view in showStatus().
       if (replay::active || replay::loading) mode=live;
       return;
     }
@@ -124,6 +135,7 @@ struct MissionBench {
     last=now;
     if (mode==running) {
       unsigned cell=(position/40)%6;
+      // Each leg joins two cell centers. At the shared edge, both count.
       if ((position%40<=20 && !visits.mark(cell)) ||
           (position%40>=20 && !visits.mark((cell+1)%6))) {
         mode=ended; Serial.print("SIM STORAGE ERROR\n"); return;
@@ -135,6 +147,9 @@ struct MissionBench {
       }
       previous=position; linked=true; ++points;
     }
+    // In sim the rider keeps moving during a recording pause. Clearing
+    // linked on pause prevents the next point from drawing or counting the
+    // missing stretch. In contrast, pause in Replay freezes the route clock.
     position+=5;
   }
 };

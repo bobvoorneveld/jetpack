@@ -8,6 +8,12 @@
 #endif
 
 namespace replay {
+// The Mac player converts GPX into three consecutive little-endian arrays:
+// timed points, then Sparks and Sectors ordered by first contact per layer.
+// The device reads from this RAM buffer instead of parsing XML during a ride.
+// ms is time from the start. x and y use Spark center spacing as one unit;
+// scale converts that unit to local ground meters. The high bit of flags
+// breaks the incoming segment; the remaining bits hold cumulative millimeters.
 struct Point {
   uint32_t ms;
   float x,y;
@@ -29,6 +35,9 @@ inline Point point(unsigned i) {Point p; std::memcpy(&p,bytes+i*20,20); return p
 inline Cell cell(unsigned i) {Cell c; std::memcpy(&c,bytes+count*20+i*12,12); return c;}
 
 // One replay slot. Prefix counts address the sorted first-touch lists.
+// For example, small=3 means the first three Spark entries are already known.
+// Flash holds the payload checksum and both counts, not the route or clock.
+// After power loss, reload the same route to recover those discoveries.
 struct Progress {uint32_t id,small,big;};
 inline bool store(Progress& p,bool write) {
 #ifdef ARDUINO
@@ -80,6 +89,8 @@ inline bool valid() {
   return prev.mm()==10000000;
 }
 inline void advance(uint32_t now) {
+  // Follow elapsed time rather than frame count. A slow display update can
+  // cross several samples, so consume every due point and first contact.
   if (!active || state!=running) return;
   auto end=point(count-1).ms;
   elapsed+=uint32_t(now-last)>=end-elapsed ? end-elapsed : uint32_t(now-last);
@@ -89,6 +100,8 @@ inline void advance(uint32_t now) {
   while (a<sparks && cell(a).ms<=elapsed) ++a;
   while (b<sectors && cell(sparks+b).ms<=elapsed) ++b;
   if (a!=seen || b!=large) {
+    // Only discoveries change persistent progress. Replaying from the start
+    // moves the rider back but never retracts visits for the same payload.
     Progress p{crc,a,b};
     if (!store(p,true)) {state=failed; dirty=true; Serial.print("JP ERROR\n"); return;}
     seen=a; large=b;
@@ -97,6 +110,9 @@ inline void advance(uint32_t now) {
 }
 inline bool reply(bool ok) {Serial.print(ok?"JP OK\n":"JP ERROR\n"); return true;}
 inline bool command(const char* line,uint32_t now) {
+  // USB sequence: hello -> load (sizes and checksum) -> :hex chunks ->
+  // finish (validate) -> ride. The return value means "command consumed",
+  // not success: JP OK / JP ERROR tell the sender whether to continue.
   auto is=[&](const char* s){return !std::strcmp(line,s);};
   if (is("hello")) {Serial.print("JP READY\n"); return true;}
   if (!std::strncmp(line,"load ",5)) {
@@ -145,6 +161,9 @@ inline Point current(float& speed) {
   if (index+1<count) {
     Point b=point(index+1);
     if (!b.gap()) {
+      // Interpolate only inside a recorded segment. Across a gap, hold the
+      // last point with zero speed until the next sample becomes current.
+      // Millimeters per millisecond equal meters per second; display km/h.
       float f=float(elapsed-a.ms)/(b.ms-a.ms);
       if (state==running) speed=3.6f*(b.mm()-a.mm())/(b.ms-a.ms);
       a.x+=f*(b.x-a.x); a.y+=f*(b.y-a.y);

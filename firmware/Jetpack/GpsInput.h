@@ -8,6 +8,9 @@
 class GpsInput {
 public:
   SkyView sky;
+  // USED is the last satellite count from a GGA position report. Keep it
+  // separately because RMC reports validity but has no count. Zero is a
+  // reported value; "--" means we have no recent report.
   const char* used(std::uint32_t now) {
     if (now-usedAt_>=2000) used_[0]=0;
     return used_[0]?used_:"--";
@@ -32,6 +35,8 @@ public:
   }
   gps::Fix fix(std::uint32_t now) { return parser_.read(now); }
   const char* status(std::uint32_t now) {
+    // Check three different things: are bytes arriving, can we interpret
+    // recent messages, and does the receiver actually have a position?
     if (!seenBytes_) return "NO GPS DATA";
     if (std::uint32_t(now-lastByte_)>=2000) return "GPS DATA LOST";
     if (!seenMessage_ || std::uint32_t(now-lastMessage_)>=2000) return "GPS DATA INVALID";
@@ -47,6 +52,7 @@ private:
       ++errors; return;
     }
     if (tag=="$GPGSV" || tag=="$GNGSV") {
+      // Satellite visibility can establish communication, never a fix.
       if (!sky.feed(line.substr(0,line.find('*')),now)) { ++errors; return; }
     } else if (tag!="$GPGGA" && tag!="$GNGGA" && tag!="$GPRMC" && tag!="$GNRMC") {
       ++ignored; return;

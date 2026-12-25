@@ -21,6 +21,8 @@ class SkyView {
 public:
   char view[4]="--", peak[4]="--";
   void expire(std::uint32_t now) {
+    // Abandon an incomplete sequence sooner than we hide the last complete
+    // reading. This keeps the display steady while the next parts arrive.
     if (now-completed_>=5000) {
       std::snprintf(view,sizeof view,"--");
       std::snprintf(peak,sizeof peak,"--");
@@ -42,6 +44,8 @@ public:
     }
     if (size<4) return false;
     const int total=number(f[1],9), part=number(f[2],9), count=number(f[3],36);
+    // Each part lists up to four satellites (ID, elevation, azimuth, signal).
+    // The count covers the whole sequence, so never add counts across parts.
     if (count<0 || part<1 || part>total || total!=(count?(count+3)/4:1)) return false;
     const int entries=part==total?count-4*(part-1):4;
     if (size!=4+4*entries) return false;
@@ -58,6 +62,8 @@ public:
     }
     if (part<total) next_=part+1;
     else {
+      // PEAK is the strongest reported signal in this cycle, not an average
+      // or a measure of position accuracy. Missing signals stay unknown.
       completed_=now;
       std::snprintf(view,sizeof view,"%d",count);
       if (best_<0) std::snprintf(peak,sizeof peak,"--");

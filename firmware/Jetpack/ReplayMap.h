@@ -3,6 +3,9 @@
 #include "SimMap.h"
 
 namespace replay {
+// North stays up. Axial hex coordinates (q,r) become screen-aligned grid
+// coordinates (q + r/2, r*h): each row shifts half a cell to the right.
+// Subtract the rider position before scaling by pitch (pixels per spacing).
 constexpr float h=.8660254f, pitch=76;
 inline bool visited(int q,int r) {
   for (unsigned i=0;i<seen;++i) {
@@ -12,6 +15,9 @@ inline bool visited(int q,int r) {
   return false;
 }
 struct Edge {
+  // Only sides facing an unvisited Spark are frontier. Find the closest
+  // point on any such side: its direction drives the rim arrow and its
+  // distance drives the large meter label, not the trip distance below it.
   float x=0,y=0,d=4096;
   explicit Edge(Point p) {
     for (unsigned i=0;i<seen;++i) {
@@ -21,6 +27,8 @@ struct Edge {
       for (auto n:simmap::neighbors) {
         if (visited(c.q+n.q,c.r+n.r)) continue;
         float nx=n.q+.5f*n.r,ny=n.r*h;
+        // The side midpoint lies halfway toward the neighbor. Slide along
+        // the perpendicular (-ny,nx), stopping at either corner if needed.
         float t=fmaxf(-h/3,fminf(h/3,u*ny-v*nx));
         float a=u+nx*.5f-ny*t,b=v+ny*.5f+nx*t;
         float len=sqrtf(a*a+b*b);
@@ -48,6 +56,7 @@ inline void raster(Point p) {
     }
   }
   for (unsigned i=0;i<=index;++i) {
+    // End the trail at the interpolated rider, not the next recorded point.
     auto a=point(i),b=i==index?p:point(i+1);
     if (i!=index && b.gap()) continue;
     if (fabsf(a.x-p.x)>4 || fabsf(a.y-p.y)>4) continue;
@@ -62,12 +71,16 @@ inline void raster(Point p) {
   }
 }
 template<class Display> void draw(Display& panel,uint32_t now) {
+  // Throttle normal motion, but show state changes immediately (dirty).
+  // The route clock runs independently in advance(), even on skipped frames.
   if (!dirty && (state!=running || uint32_t(now-painted)<250)) return;
   dirty=false; painted=now;
   float speed; Point p=current(speed); Edge edge(p);
   raster(p);
   constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF};
   static uint16_t strip[1440];
+  // Expand palette indices to display colors six rows at a time so we do
+  // not need a second full-screen buffer for the rim, arrow and marker.
   for (int top=0;top<240;top+=6) {
     for (int i=0;i<1440;++i) {
       int x=i%240-120,y=top+i/240-120,r=x*x+y*y;

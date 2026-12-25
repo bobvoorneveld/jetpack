@@ -1,4 +1,9 @@
 // Jetpack | First Mission — ESP32S3 Dev Module, USB-to-UART programming port.
+// Start with setup() for wiring, then follow one pass through loop():
+//   GPS receiver -> GpsInput -> live diagnostics, even during playback.
+//   USB commands -> MissionBench -> built-in loop (sim) or uploaded route (ride).
+//   showStatus() -> one of those views owns the round display at a time.
+// Neither map needs a GPS fix. GPS SEARCH describes the receiver, not the ride.
 #include "MissionBench.h"
 #include "GpsInput.h"
 #include "SimMap.h"
@@ -20,6 +25,8 @@ constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
 
 void drawSplash();
 void showStatus(uint32_t now) {
+  // Cache what is on the panel, not the state of the ride. Replay overwrites
+  // the entire panel, so invalidate the cached view before returning from it.
   static const char* previous=nullptr;
   static char counts[24]{}, signal[24]{};
   char label[24], strength[24];
@@ -40,6 +47,8 @@ void showStatus(uint32_t now) {
     simmap::Scene scene(frame==3 ? location : location-5,frame==3 ? 0.f : (frame+1)*1.25f,bench.visits);
     std::snprintf(label,sizeof label,"%ld m",lroundf(scene.range*40));
 #ifdef ARDUINO
+    // A one-bit stencil marks only the letters. SimMap leaves the moving
+    // hexes visible between digits instead of painting a box behind the range.
     static GFXcanvas1 mask(120,160);
     if (mask.getBuffer()) {
       mask.fillScreen(0);
@@ -103,6 +112,8 @@ void setup() {
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
 #endif
   gpsPort.begin(9600, SERIAL_8N1, 4, -1);
+  // The display labels its SPI clock and data pins SCL and SDA. We only
+  // send pixels, so SPI needs no return data pin (MISO).
   SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
   screenTFT.begin(8000000);
   drawSplash();
@@ -151,6 +162,8 @@ void loop() {
   showStatus(now);
   if (bench.mode==MissionBench::live && !replay::active) orbit(now);
   if (uint32_t(now - lastReport) >= 1000) {
+    // The USB heartbeat is independent of map redraws. Report receiver health
+    // and playback separately without printing coordinates or raw sentences.
     lastReport = now;
     const gps::Fix fix=gpsInput.fix(now);
     char report[208];
