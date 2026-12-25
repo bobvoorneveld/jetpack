@@ -99,6 +99,31 @@ inline float course() {
   float delta=other-angle;
   return angle+.5f*(1-after/window)*atan2f(sinf(delta),cosf(delta));
 }
+// Rotate the anchors, not the 5x7 glyphs. Each quarter has one diagonal dot.
+struct Compass {
+  struct Mark { int x,y; } marks[8];
+  explicit Compass(float angle) {
+    for (int i=0;i<8;++i) {
+      float a=i*.7853981634f-angle;
+      marks[i]={int(lroundf(112*sinf(a))),int(lroundf(-112*cosf(a)))};
+    }
+  }
+  uint16_t ink(int x,int y) const {
+    constexpr uint8_t rows[][7]={
+      {17,25,25,21,19,19,17}, // N
+      {14,17,17,17,17,17,14}, // O
+      {31,1,2,4,8,16,31},     // Z
+      {17,17,17,21,21,21,10}  // W
+    };
+    for (int i=0;i<8;++i) {
+      int u=x-marks[i].x,v=y-marks[i].y;
+      if (abs(u)>2 || abs(v)>3) continue;
+      if (i%2) return u*u+v*v<=2?0x9cf3:0;
+      if (rows[i/2][v+3] & (16>> (u+2))) return i?0xffff:0xf800;
+    }
+    return 0;
+  }
+};
 template<class Display> void draw(Display& panel,uint32_t now) {
   // Throttle normal motion, but show state changes immediately (dirty).
   // The route clock runs independently in advance(), even on skipped frames.
@@ -107,6 +132,7 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   float speed; Point p=current(speed); Edge edge(p);
   raster(p);
   float angle=course(),cs=cosf(angle),sn=sinf(angle);
+  Compass compass(angle);
   float dx=cs*edge.x+sn*edge.y,dy=cs*edge.y-sn*edge.x;
   // Printing after the map leaves a visible blank interval on every refresh.
   // Keep the text in screen space so only the map and arrow turn.
@@ -134,25 +160,15 @@ template<class Display> void draw(Display& panel,uint32_t now) {
     for (int i=0;i<1440;++i) {
       int x=i%240-120,y=top+i/240-120,r=x*x+y*y;
       auto& pixel=strip[i];
-      pixel=r>119*119?0:0x21EA;
-      if (r<113*113) {
+      if (r<106*106) {
         // Inverse rotation: each screen pixel samples one source pixel.
         // The circular clip keeps both coordinates inside the square.
         int u=120+lroundf(cs*x-sn*y),v=120+lroundf(sn*x+cs*y);
         pixel=colors[simmap::map[v*240+u]];
-      }
+      } else pixel=r>119*119?0:compass.ink(x,y);
       float along=x*dx+y*dy;
-      if (along>=100 && 2*fabsf(y*dx-x*dy)<=117-along) pixel=0x07ff;
+      if (along>=93 && 2*fabsf(y*dx-x*dy)<=105-along) pixel=0x07ff;
       if (r<=36) pixel=r<=16?0xffff:0x07ff;
-      // Rotate map north (0,-1) by the same angle as the frontier arrow.
-      // Taper both halves from a common pivot; leave the map visible around them.
-      int cx=x-70,cy=y+34;
-      if (abs(cx)<=15 && abs(cy)<=15) {
-        float north=-sn*cx-cs*cy,across=cs*cx-sn*cy;
-        float shape=fabsf(north)+3*fabsf(across);
-        if (shape<=15) pixel=0x0000;
-        if (shape<=12) pixel=north>=0?0xf800:0xffff;
-      }
       int bit=(top-32)*240+i;
       if (bits && bit>=0 && bit<240*168 && (bits[bit/8] & (0x80>>(bit%8)))) pixel=0xffff;
     }

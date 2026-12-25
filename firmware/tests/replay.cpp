@@ -16,9 +16,13 @@ static void checkCourse() {
     replay::dirty=true;
     replay::draw(screenTFT,ms);
     // Eastbound: north is left. Northbound: north is up.
-    int nx=lroundf(-8*x),ny=lroundf(8*y);
-    assert(Panel::frame[86+ny][190+nx]==0xf800);
-    assert(Panel::frame[86-ny][190-nx]==0xffff);
+    int nx=lroundf(-112*x),ny=lroundf(112*y);
+    assert(Panel::frame[120+ny][120+nx]==0xf800);
+    assert(Panel::frame[117-ny][120-nx]==0xffff); // Z
+    assert(Panel::frame[117+nx][120-ny]==0xffff); // O
+    assert(Panel::frame[120-nx][118+ny]==0xffff); // W
+    assert(Panel::frame[120+lroundf(79.196f*(y-x))][120-lroundf(79.196f*(x+y))]==0x9cf3);
+    assert(Panel::frame[86][190]!=0xf800);
   };
   check(0,0,1,0); check(1,1000,.7071f,-.7071f);
   check(2,2500,0,-1); check(3,7000,0,-1);
