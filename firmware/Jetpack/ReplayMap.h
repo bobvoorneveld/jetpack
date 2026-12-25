@@ -144,6 +144,15 @@ template<class Display> void draw(Display& panel,uint32_t now) {
       float along=x*dx+y*dy;
       if (along>=100 && 2*fabsf(y*dx-x*dy)<=117-along) pixel=0x07ff;
       if (r<=36) pixel=r<=16?0xffff:0x07ff;
+      // Rotate map north (0,-1) by the same angle as the frontier arrow.
+      // Taper both halves from a common pivot; leave the map visible around them.
+      int cx=x-70,cy=y+34;
+      if (abs(cx)<=15 && abs(cy)<=15) {
+        float north=-sn*cx-cs*cy,across=cs*cx-sn*cy;
+        float shape=fabsf(north)+3*fabsf(across);
+        if (shape<=15) pixel=0x0000;
+        if (shape<=12) pixel=north>=0?0xf800:0xffff;
+      }
       int bit=(top-32)*240+i;
       if (bits && bit>=0 && bit<240*168 && (bits[bit/8] & (0x80>>(bit%8)))) pixel=0xffff;
     }

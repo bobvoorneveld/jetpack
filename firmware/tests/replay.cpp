@@ -12,11 +12,19 @@ static void checkCourse() {
     replay::index=i; replay::elapsed=ms;
     float angle=replay::course();
     assert(fabsf(sinf(angle)-x)<.001f && fabsf(-cosf(angle)-y)<.001f);
+    replay::state=i+1==replay::count?replay::ended:replay::running;
+    replay::dirty=true;
+    replay::draw(screenTFT,ms);
+    // Eastbound: north is left. Northbound: north is up.
+    int nx=lroundf(-8*x),ny=lroundf(8*y);
+    assert(Panel::frame[86+ny][190+nx]==0xf800);
+    assert(Panel::frame[86-ny][190-nx]==0xffff);
   };
   check(0,0,1,0); check(1,1000,.7071f,-.7071f);
   check(2,2500,0,-1); check(3,7000,0,-1);
   check(4,9000,-1,0); check(5,10000,-1,0);
   replay::index=replay::elapsed=replay::count=0;
+  replay::state=replay::running; replay::painted=Panel::strips=0;
 }
 
 int main(int argc,char**) {
