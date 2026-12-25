@@ -1,0 +1,392 @@
+# Staging release and restore runbook — issue #50
+
+Refs #50. **Draft for maintainer review; not deployment authorization.**
+
+## Release boundary and stop conditions
+
+This runbook covers one approved, merged API/web revision on the existing staging
+service. It does not authorize changes to shared nginx, service units, firewall,
+credentials, existing databases or paid resources. A designated operator must
+approve the concrete target, backup, migration and rollback plan before execution.
+Do not paste credentials, cookie jars, database rows or raw logs into GitHub.
+
+**Only a synthetic demo is currently in scope.** The web implementation uses
+synthetic Missions and simulated pairing, not authoritative private Mission sync,
+a real device inventory or enrollment. Do not import real tracks, expose private
+map endpoints or announce production pairing. Work on owner-scoped storage,
+sync/rebuild, device permissions and real pairing remains in #20–22, #28–30, #36
+and #42. A restored foreign-key constraint is not proof of API account isolation.
+
+The rehearsal below used read-only, unpublished migration inputs from the
+`feat/35-api` worktree, whose HEAD was
+`ecbe4d3bc9868b6d17c03103ce2624039db94461`. These files were staged, not part of
+that commit. The reviewed web baseline was PR #57 at
+`8ba1d6750993d63cd4ce158ad99e7a95225d68ad`. Neither identifier is an approved
+combined release. Before use, replace these inputs with a merged release SHA,
+compare every migration checksum below, and repeat integration/restore acceptance
+if the schema or adapter contract changed. Do not deploy from a dirty worktree.
+
+Stop if any of the following is unresolved:
+
+- Exact merged SHA, independent review, applicable CI and combined API/web tests
+  are missing. Absent checks are not passing checks.
+- Authentication/security/migration approval or shared-infrastructure approval is
+  missing. This document and a desired staging update are not those approvals.
+- Session expiry/revocation does not clear private browser state, passkey recovery
+  has not been verified on the same account UUID, or browser tests replace the API
+  with mocked replies. Keep password recovery available.
+- There is no verified rollback-compatible previous release and fresh recoverable
+  backup, or the target migration history is uncertain.
+- TLS, server-side data authorization or two-account acceptance fails. `/health`
+  proves process liveness only; it is not database or authorization readiness.
+
+## 1. Prepare immutable artifacts, without touching staging
+
+Use a clean checkout of the selected merged SHA. Record the SHA, migration
+checksums, dependency lockfiles, platform/toolchain and artifact hashes in a
+sanitized release record. Never mix web assets and API from different candidates.
+Use trusted tools/browsers and an isolated scratch root. Build owners coordinate
+the shared two-job Swift/Arduino limit. No Swift/Arduino build was run for this
+runbook.
+
+The release owner must already have run the component and combined tests described
+in `AGENTS.md` and the merged component READMEs: API unit/build/disposable smoke,
+web typecheck/build/serial browser suite, and a real disposable browser→API→database
+flow. Record actual results separately from virtual-authenticator/manual results.
+
+Stage a new, non-served release directory; do not overwrite the running release:
+
+```sh
+# RELEASE is a clean, trusted merged checkout; ARTIFACT is a new non-served directory.
+# Build steps belong to the designated build owner, not to this rehearsal.
+install -m 0755 "$API_BUILD/JetpackAPI" "$ARTIFACT/JetpackAPI"
+cp -a "$API_BUILD/JetpackAPI_JetpackAPI.resources" "$ARTIFACT/"
+python3 -m venv "$ARTIFACT/passkey-venv"
+"$ARTIFACT/passkey-venv/bin/python" -m pip install \
+  -r "$RELEASE/apps/api/infra/requirements-passkey.txt"
+"$ARTIFACT/passkey-venv/bin/python" -I -c \
+  'from webauthn import verify_registration_response, verify_authentication_response; from webauthn.helpers import base64url_to_bytes; from webauthn.helpers.cose import COSEAlgorithmIdentifier'
+cp -a "$WEB_BUILD/dist" "$ARTIFACT/web"
+```
+
+Pre-create `ARTIFACT` with a restricted owner. Confirm the resources directory
+actually contains `verify.py` at the bundle layout expected by the tested binary;
+copying the executable alone is insufficient. Verify the trusted Python version
+and installed dependency set match the tested artifact. Do not mutate this venv
+under a running release. The service account needs read/execute, not write access,
+to the binary, verifier, Python and web assets. Do not place backups, certificates,
+configuration or `private/universe.json` in the public web root. Preserve the
+synthetic fixture outside that root for the authorized data handler.
+
+## 2. Database roles, verified TLS and migrations exactly once
+
+Obtain the target name, certificate DNS name, trusted CA and connection parameters
+through the approved secret mechanism; do not read/copy another worktree's runtime
+configuration. Inject secrets into the process environment or a protected passfile,
+never command-line URLs or checked-in files. Keep shell tracing off. Use a migration
+identity that owns the application's objects and a separate non-owner application
+login. Provisioning identities/accounts is a third, offline privileged task.
+
+For libpq tools set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGSSLROOTCERT`
+and `PGSSLMODE=verify-full` explicitly. A loopback SSH tunnel still needs the actual
+certificate name (`PGHOST`) plus an approved transport address; never change to
+`require`, disable verification or accept an unrelated self-signed certificate.
+The Swift API uses the matching connection parameters and always verifies TLS;
+it does not use `PGSSLMODE` as a plaintext override.
+
+```sh
+# Parameters/secrets have been injected for the intended approved target.
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -c \
+  'SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid();'
+# Require exactly true. Verify wrong-CA and wrong-hostname connections fail in
+# the isolated acceptance environment, not by changing the live service config.
+```
+
+The database must be private, with approved network rules and encrypted client
+connections enforced server-side (for example reviewed `hostssl`/reject rules).
+A successful verify-full client connection alone does not establish that plaintext
+connections are forbidden. Do not edit shared networking/pg_hba as part of this
+runbook without explicit approval.
+
+Before migration: restrict writers; take and verify an encrypted backup; record the
+current schema and previous release. Assign one operator. Inspect the migration
+history and checksums from the release record. These numbered scripts are **not
+idempotent** and no migration-history runner is currently supplied. Never blindly
+rerun them on every service start. Apply only scripts known to be unapplied, in
+order, using the migration role. Each script contains its own transaction; do not
+wrap all four in an extra `psql --single-transaction`. Record each successful
+filename/checksum and database target in the controlled release record. On a lost
+connection or ambiguous result, inspect schema/history before retrying; stop rather
+than inventing an applied state. Do not add a new ledger/migration framework here.
+
+```sh
+# Run only on an approved target where each listed script is confirmed unapplied.
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f "$RELEASE/apps/api/infra/migrations/001_identity.sql"
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f "$RELEASE/apps/api/infra/migrations/002_email_credentials.sql"
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f "$RELEASE/apps/api/infra/migrations/003_temporary_credentials.sql"
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f "$RELEASE/apps/api/infra/migrations/004_passkeys.sql"
+```
+
+An authorized database owner establishes the following role boundary. Names here
+are examples, not existing deployed identities; confirm actual names and ownership
+before granting/revoking. The migration role must own migrated tables but the app
+must not inherit it, be superuser or hold database/schema CREATE, role-management,
+replication or provisioning privileges. Check memberships and existing/default
+privileges: a narrow GRANT list does not remove previously inherited privileges.
+Revoking PUBLIC access can affect other applications on a shared database: use a
+**dedicated** approved database, never apply these commands indiscriminately.
+
+```sql
+-- Database owner, on a dedicated database only:
+REVOKE ALL ON DATABASE jetpack FROM PUBLIC;
+GRANT CONNECT ON DATABASE jetpack TO jetpack_migrator, jetpack_api;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE, CREATE ON SCHEMA public TO jetpack_migrator;
+
+-- Object owner, after migrations 001–004:
+GRANT USAGE ON SCHEMA public TO jetpack_api;
+GRANT SELECT ON public.sessions, public.email_credentials, public.passkeys TO jetpack_api;
+GRANT INSERT (token_digest, user_id, expires_at), UPDATE (revoked_at)
+  ON public.sessions TO jetpack_api;
+GRANT UPDATE (password_hash, must_change_password, temporary_expires_at)
+  ON public.email_credentials TO jetpack_api;
+GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_count)
+  ON public.passkeys TO jetpack_api;
+```
+
+These grants cover the current email/passkey adapter, not production pairing/sync.
+Do not grant all-table writes to make a failing deployment work. Provision users
+and Argon2id temporary credentials separately using approved tooling; never put a
+plaintext password in SQL or logs. The app role can read all session/credential rows
+needed by this adapter: there is no per-user database login or demonstrated RLS.
+API query scoping and authorization require independent two-account tests.
+
+## 3. Same-origin service contract and protected synthetic data
+
+Inject the approved database parameters and set `JETPACK_EMAIL_AUTH=1`,
+`JETPACK_AUTH_ORIGIN=https://staging.jetpack.bobvoorneveld.nl` (exact origin, no
+trailing slash), and `JETPACK_WEBAUTHN_PYTHON` to the new artifact's absolute trusted
+venv Python path. Check these settings against the final merged README; they are
+not an instruction to copy existing secrets. Keep one API process for this
+in-memory ceremony implementation; pending challenges expire on restart and must
+be retried, not replayed. Keep the loopback API listener nonpublic.
+
+An authorized infrastructure operator must verify, not assume:
+
+- Trusted HTTPS terminates on the intended DNS origin; the Vue frontend, `/v1`
+  API and data handler use that same origin. Do not allow arbitrary origins or
+  broad CORS as a workaround. Secure cookies must remain Secure/HttpOnly/
+  SameSite=Strict; host-bound cookies must not gain a Domain attribute.
+- Auth POSTs retain exact Origin checking and require `X-Jetpack-CSRF: 1`.
+  No account tokens go into local/session storage, URLs or hardware. Check missing
+  header, wrong origin, replay, expired challenges and revoked sessions fail closed.
+- `/universe.json` is **not a static public file**. A server-side gate checks the
+  live user session on every request, rejects guests/expired/revoked/device-token
+  principals, and serves only the fixed synthetic demo in this release. A `/v1/me`
+  request in frontend JavaScript is not this gate. Prevent SPA fallback from
+  returning HTTP 200 for forbidden JSON. Reject cache reuse; use `Cache-Control:
+  no-store` for identity/auth/data responses and no shared-cache exposure.
+- Backend outages cause protected data requests to fail closed, not bypass the
+  gate or replace failures with a public demo. Verify the exact data route directly
+  without executing JavaScript. Keep the fixture outside public assets.
+- Proxy/public auth rate limits exist, and request bodies, passwords, cookies,
+  codes and proofs are not logged. Rate-limit changes require infrastructure
+  approval and are not implemented here.
+
+Only after isolated acceptance and explicit cutover approval may the operator
+switch the service/static routing to the new release using the established target's
+service mechanism. Its unit name, restart command and symlink layout are deliberately
+not guessed here. Write those exact reviewed operations into the release record
+before execution. Keep the previous artifact intact and record the served SHA.
+
+## 4. Isolated acceptance matrix — required before exposure
+
+Use a job-owned disposable database, synthetic accounts A/B, a distinct loopback
+API port (never staging 18080), an isolated browser profile and a trusted local TLS
+origin supported by the final API. Do not use any existing user's account. Tests
+must reach the real candidate API/database and the actual protected-data gateway;
+mocked HTTP success replies are not integration evidence.
+
+| Check | Required result |
+| --- | --- |
+| Fresh DB; restart API | migrations/grants valid; both synthetic identities persist |
+| Login A and B in separate contexts | stable distinct UUIDs from `/v1/me`; no cross-account state |
+| Missing/expired/revoked/device session | `/v1/me` and data gate deny; rendered private state clears |
+| Forced owner A parameters with B session | reads/writes deny rather than returning/mutating A's data |
+| Direct guest `/universe.json`, cache hit, backend outage | no fixture contents, no public/static fallback |
+| Supported passkey browser | verified-session + password enrollment, logout, login, same UUID |
+| Wrong origin, missing CSRF, challenge expiry/replay | fail closed; no cookie/session issued |
+| Restart during pending ceremony | retry with new options; previous challenge unusable |
+| Logout A | A cookie cleared/server session revoked; B remains valid |
+| Temporary password replacement/recovery | old password unusable, session revocation, fresh login required |
+| Unsupported browser | password remains available; no unsafe WebAuthn fallback |
+| Database wrong hostname/CA | verified connection fails; service does not downgrade TLS |
+
+As long as owner-scoped map/device APIs do not exist, their cross-account API checks
+are **not implementable/passed**. That is a hard stop for real/private data release,
+not a reason to fabricate acceptance from shared synthetic fixtures. Hardware proof,
+mobile/physical passkeys and real recording remain separate manual acceptance.
+
+## 5. Backup, rollback compatibility and recovery
+
+Real backup/cutover is not authorized by this rehearsal. The approved operator must
+choose private backup storage, encryption key recipient, retention and restore
+target; credentials/dumps must never be in a checkout, issue, artifact server or
+web root. Require a fresh restore rehearsal after migration changes. With approved
+parameters and an installed trusted encryption tool, the backup shape is:
+
+```sh
+# Dedicated backup identity and PG* parameters injected; tracing off.
+set -o pipefail
+umask 077
+PGSSLMODE=verify-full pg_dump --format=custom --no-owner --no-acl \
+  | age -r "$BACKUP_RECIPIENT" -o "$BACKUP_FILE"
+# Verify decryption and restore only into a NEW authorized isolated database.
+# Do not replay old owner/ACL grants; provision reviewed roles and grants explicitly.
+age --decrypt -i "$BACKUP_IDENTITY" "$BACKUP_FILE" \
+  | PGSSLMODE=verify-full pg_restore --dbname="$RESTORE_DATABASE" \
+      --role=jetpack_migrator --no-owner --no-acl --exit-on-error --single-transaction
+```
+
+The operator must verify the restore connection targets the **new** database before
+running this template. pg_dump covers one database, not role definitions, CA/secret
+management, PostGIS compatibility, retention policy or every deployment artifact.
+Snapshot role definitions separately without password hashes and recreate reviewed
+grants. Do not assume PostgreSQL 16 rehearsal covers managed PostGIS (#51).
+
+Preferred code rollback: stop admitting traffic/writes, switch API and web together
+to the previous immutable tested artifact, retain the current database, re-run
+acceptance, and record both SHAs. First prove that the previous API tolerates the
+new schema and data. Migrations 001–004 create tables/add columns but that alone does
+not prove old-binary compatibility. No down-migration or old/new-binary compatibility
+execution was performed in this rehearsal. If incompatible, keep the service closed
+and escalate; never DROP columns/tables on a guess.
+
+A database restore is a separate, explicitly approved recovery, **not** a normal
+application rollback. It can discard post-backup writes and resurrect revoked
+sessions, old temporary credentials or passkey counters. Preserve the failed state,
+stop writes, reconcile all post-backup account/security and Mission changes, and
+restore to a new target. Before reopening, revoke restored sessions and reconcile
+credential/passkey revocations and counters under a reviewed recovery plan; require
+fresh login and verified recovery. Never overwrite/delete original tracks or erase
+newer recordings to make a rollback pass. Roll back the routing only after acceptance
+on the recovery target and preserve an audit trail without sensitive payloads.
+
+## 6. Executed disposable restore rehearsal
+
+This documentation-only branch has no component test suite. No production behavior
+was changed; no test-first implementation claim is made. The actual rehearsal ran
+on 2026-12-25 using two **job-owned** `postgres:16` containers: no deployed database,
+no host ports, `--network none`, 0.5 CPU/256 MiB per container and tmpfs PGDATA.
+No existing container/volume was stopped or deleted and no paid resource was used.
+
+Reviewer-local repeat command (the harness is intentionally scratch-only, not a
+production migration or backup utility):
+
+```sh
+python3 -B /home/bob/.hermes/profiles/jetpack/cache/scratch/release-audit/restore50/rehearse.py
+```
+
+Scratch evidence is `release-audit/restore50/evidence.json`; the harness and exact
+migration snapshots remain alongside it for parent review. The harness is tied to
+the read-only `35-api` source path, creates fresh randomized resource names/secrets,
+never accepts a deployed target, and removes only containers with its exact owner
+label. It deletes generated passwords, TLS keys/certificates and the transient dump
+afterward. Use the reviewed migration snapshots to compare inputs before repeating.
+
+The executed sequence was:
+
+1. Snapshot and SHA-256 the four migration files; generate one-use credentials and
+   independent self-signed localhost certificates in mode-0700/0600 scratch state.
+2. Start empty source/restore containers; enable TLS using their own certificates.
+   Connect via `psql -h localhost` with `PGSSLMODE=verify-full` and explicit CA;
+   assert `pg_stat_ssl.ssl=true`. Create separate NOLOGIN migration/app test roles;
+   `SET ROLE` exercises their actual non-superuser privileges without provisioning
+   reusable runtime credentials. Service login authentication itself is not tested.
+3. Apply each migration once as migration role, seed two synthetic users/devices,
+   five sessions (user/device/expired/revoked), two email rows and two passkeys;
+   apply the grant list above. Hash fields/passkey bytes are schema-only synthetic
+   placeholders, not usable authentication fixtures.
+4. Execute the following commands through `docker exec` over verified TLS (PG*
+   parameters injected inside only the owned container), then reapply reviewed grants:
+
+   ```sh
+   pg_dump -h localhost -U postgres -d jetpack -Fc --no-owner --no-acl
+   pg_restore -h localhost -U postgres -d jetpack --role=jetpack_migrator \
+     --no-owner --no-acl --exit-on-error --single-transaction
+   ```
+
+5. Programmatically compare every table count and canonical complete-row JSON
+   fingerprint before/after. Execute rejection/privilege/cascade tests below,
+   rolling back allowed mutations, and compare the entire state again.
+6. Confirm name-mismatch and wrong-CA TLS connections fail. Remove only the two
+   labeled job-owned containers; verify zero matching containers remain. No host
+   ports or persistent volumes were allocated.
+
+### Verified results
+
+PostgreSQL: `16.14 (Debian 16.14-1.pgdg13+1)`.
+Image ID: `sha256:44cbf408c5417a24daf1b1ec94625f34251ee99af8c3a51e73900a8769457038`.
+Successful runs: `jetpack-restore50-db645b343b`, 18:26:28–18:26:48 UTC, and
+`jetpack-restore50-ea5d17c1f4`, 18:29:31–18:29:53 UTC; both exit 0. The repeat
+also inspected Docker isolation metadata before proceeding: network mode `none`,
+no published ports and no volume mounts. Its evidence records 22 named checks.
+
+| Table | Before | Restored |
+| --- | ---: | ---: |
+| users | 2 | 2 |
+| devices | 2 | 2 |
+| sessions | 5 | 5 |
+| email_credentials | 2 | 2 |
+| passkeys | 2 | 2 |
+
+Complete-row fingerprints matched:
+`d9ce7895ae2763849af252d1dcaca3a64057cb3ae253fd18e828bb967660bd57`.
+Transient custom dump: 9707 bytes. All post-test rows/counts also matched.
+
+- Cross-account device session, orphan device owner and orphan passkey owner:
+  rejected, SQLSTATE `23503`.
+- Wrong digest length and inconsistent temporary-password expiry: rejected, `23514`.
+- Duplicate email: rejected, `23505`.
+- App-role schema CREATE, user/device provisioning, credential DELETE and session
+  owner rewrite: rejected, `42501`.
+- Required session INSERT/revoke, password UPDATE and passkey INSERT/counter UPDATE:
+  permitted under the minimal role; all test mutations rolled back.
+- Restored state retains two valid user sessions, one separately classified device
+  session and the expired/revoked rows. Deleting a synthetic device cascades only its
+  device session; mutation rolled back. This is SQL validation, not live API auth.
+- Verified TLS succeeds; hostname mismatch and unrelated CA both fail.
+- Two owned containers removed; zero owned containers remain. Generated runtime
+  secrets and dump deleted; harness, SQL snapshots and sanitized evidence retained.
+
+The first setup attempt failed because `docker cp` did not make certificate files
+visible inside tmpfs PGDATA. It was cleaned up (one owned container, none remaining).
+The successful harness streams certificates through `docker exec -i` instead;
+`attempt-1.json` preserves the sanitized failed result. No production fix or shared
+Docker change was made.
+
+Migration SHA-256 values:
+
+```text
+001_identity.sql             d2ee6855109754761e97252574f704bb567249466f15d59590c3383d1b1a9186
+002_email_credentials.sql    8a21c39f3a140da2b933e9265fb432ddec2f303b102da6a016dfd985b6b3b985
+003_temporary_credentials.sql 00603ddee91d1d79bc8aa6608c7834d137fed67acfe16427131cf4b98105a858
+004_passkeys.sql             89fbdb7473eeec4c6a23f67a912a1afa17bf956f55761518dd8cd80513b4023c
+```
+
+Reviewer-local validation also ran successfully:
+
+```sh
+python3 -B /home/bob/.hermes/profiles/jetpack/cache/scratch/release-audit/restore50/validate.py
+```
+
+It verified 22 named restore checks, all four snapshot/current-source migration
+checksums against this document, equality of all table counts/full-row fingerprints,
+cleanup of secrets/dump, and `bash -n` syntax for the deployment/restore shell
+blocks. Shell syntax validation is not execution of deployment commands.
+
+**Remaining acceptance:** real browser/API/gateway integration, actual staging TLS
+and network policy, encrypted retained-backup recovery, persistence across host
+restart, old/new-binary rollback compatibility, real application-role login,
+owner-scoped private APIs and maintainer approval. Disposable tmpfs restore success
+alone does not complete #50 and does not authorize staging or private-data exposure.
