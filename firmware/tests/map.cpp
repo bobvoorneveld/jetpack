@@ -37,6 +37,11 @@ int main() {
   assert(Panel::strips>last && "missing intermediate map frame");
   assert(bench.points==55 && bench.meters==270);
   tick("stop\n"); tick("sim\n");
+  assert(std::memcmp(start,Panel::frame,sizeof start)!=0 && "previous lap must persist");
+  tick("reset\n");
+  assert(bench.mode==MissionBench::live && !bench.points && !bench.meters && !bench.trail);
+  assert(contains(Serial.text,"RESET SIM hexes=0"));
+  tick("sim\n");
   assert(!std::memcmp(start,Panel::frame,sizeof start));
   tick("pause\n"); auto frozen=Panel::strips; tick(); assert(frozen==Panel::strips);
   tick("resume\n"); assert(Panel::strips>frozen);
@@ -46,7 +51,7 @@ int main() {
   mask[123*15]=0x80;
   mask[sizeof mask-1]=1;
   for (int i=0;i<192;++i) {
-    simmap::Scene scene((i/4)*5,(i%4)*1.25f);
+    simmap::Scene scene((i/4)*5,(i%4)*1.25f,bench.visits);
     simmap::draw(screenTFT,scene,iceColor,(1ULL<<48)-1,mask);
     assert(Panel::frame[163][60]==0xFFFF && Panel::frame[199][179]==0xFFFF);
     assert(Panel::frame[163][61]!=0xFFFF && Panel::frame[163][61]!=0x0002);

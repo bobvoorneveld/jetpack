@@ -32,7 +32,7 @@ void showStatus(uint32_t now) {
       ? uint32_t(now-bench.last)/250 : 3;
     if (displayed==bench.mode && location==bench.previous && phase==frame && drawnTrail==bench.trail) return;
     displayed=bench.mode; location=bench.previous; phase=frame; drawnTrail=bench.trail;
-    simmap::Scene scene(frame==3 ? location : location-5,frame==3 ? 0.f : (frame+1)*1.25f);
+    simmap::Scene scene(frame==3 ? location : location-5,frame==3 ? 0.f : (frame+1)*1.25f,bench.visits);
     std::snprintf(label,sizeof label,"%ld m",lroundf(scene.range*40));
 #ifdef ARDUINO
     static GFXcanvas1 mask(120,160);

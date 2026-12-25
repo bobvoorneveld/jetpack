@@ -2,30 +2,32 @@
 #include <cmath>
 #include <cstdint>
 
-// Synthetic fixture only: six 40 m legs around a previously explored centre.
+// Synthetic fixture only: six 40 m legs. No pre-filled cells.
 namespace simmap {
 struct Cell { int q,r; };
 constexpr Cell neighbors[]={{0,-1},{1,-1},{1,0},{0,1},{-1,1},{-1,0}};
-constexpr Cell explored[]={{0,0},{0,-1},{1,-1},{1,0},{0,1},{-1,1},{-1,0},{2,-1},{2,0},{-1,-1}};
 constexpr float cosine30=0.8660254f;
 struct Scene {
-  Cell cells[sizeof explored/sizeof(Cell)];
+  Cell cells[6]{};
+  unsigned count=0;
   float fraction, dx=0, dy=0, range=100;
   bool visited(int q,int r) const {
-    for (auto c:cells) if (c.q==q && c.r==r) return true;
+    for (unsigned i=0;i<count;++i) if (cells[i].q==q && cells[i].r==r) return true;
     return false;
   }
   int turn;
-  explicit Scene(unsigned meters,float extra=0) : fraction(((meters%40)+extra)/40.f) {
+  explicit Scene(unsigned meters,float extra,const Visits& visits) : fraction(((meters%40)+extra)/40.f) {
     // Rotate axial coordinates so the active leg always runs up the screen
     // from (-1,1) to (-1,0). Rider is the screen origin.
     turn=(meters/40+2)%6;
-    int index=0;
-    for (auto c:explored) {
+    for (unsigned j=0;j<6;++j) {
+      if (!visits.has(j)) continue;
+      auto c=neighbors[j];
       for (int i=0;i<turn;++i) c={c.q+c.r,-c.q};
-      cells[index++]=c;
+      cells[count++]=c;
     }
-    for (auto c:cells) for (auto n:neighbors) {
+    for (unsigned j=0;j<count;++j) for (auto n:neighbors) {
+      auto c=cells[j];
       if (visited(c.q+n.q,c.r+n.r)) continue;
       // Project onto the finite exposed edge, not its infinite line.
       float nx=n.q*cosine30, ny=n.r+n.q*.5f;

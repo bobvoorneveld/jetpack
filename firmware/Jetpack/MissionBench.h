@@ -5,6 +5,7 @@
 #ifdef ARDUINO
 #include <esp_flash.h>
 #include <esp_partition.h>
+#include <nvs.h>
 #endif
 
 inline void reportFlash() {
@@ -33,8 +34,46 @@ inline void reportFlash() {
   Serial.print(text);
 }
 
-// A virtual rider moves five metres per tick, including while paused.
+struct Visits {
+  uint8_t bits[32]{};
+  bool has(unsigned i) const {return bits[i/8] & (1u<<(i%8));}
+  unsigned count() const {
+    unsigned n=0;
+    for (auto b:bits) n+=__builtin_popcount(b);
+    return n;
+  }
+  bool transfer(bool write) {
+#ifdef ARDUINO
+    nvs_handle_t handle;
+    if (nvs_open("jp_sim_v1",NVS_READWRITE,&handle)!=ESP_OK) return false;
+    size_t size=sizeof bits;
+    bool ok;
+    if (write) ok=nvs_set_blob(handle,"visits",bits,size)==ESP_OK && nvs_commit(handle)==ESP_OK;
+    else {
+      auto result=nvs_get_blob(handle,"visits",bits,&size);
+      ok=result==ESP_ERR_NVS_NOT_FOUND || (result==ESP_OK && size==sizeof bits);
+    }
+    nvs_close(handle);
+    return ok;
+#else
+    static uint8_t saved[32]{};
+    if (write) std::memcpy(saved,bits,sizeof bits);
+    else std::memcpy(bits,saved,sizeof bits);
+    return true;
+#endif
+  }
+  bool mark(unsigned i) {
+    if (has(i)) return true;
+    Visits next=*this;
+    next.bits[i/8]|=1u<<(i%8);
+    if (!next.transfer(true)) return false;
+    *this=next;
+    return true;
+  }
+};
+
 struct MissionBench {
+  Visits visits;
   enum Mode { live, running, paused, ended } mode=live;
   uint32_t last=0;
   unsigned position=0, points=0, meters=0, previous=0;
@@ -47,9 +86,19 @@ struct MissionBench {
     return mode==running ? "SIM RUN" : mode==paused ? "SIM PAUSE" : "SIM END";
   }
   void command(uint32_t now) {
+    if (!std::strcmp(line,"reset")) {
+      Visits empty;
+      if (!empty.transfer(true)) {Serial.print("RESET FAILED\n"); return;}
+      *this=MissionBench{};
+      Serial.print("RESET SIM hexes=0\n");
+      return;
+    }
     if (!std::strcmp(line,"flash")) reportFlash();
     if (!std::strcmp(line,"gps")) mode=live;
     if (!std::strcmp(line,"sim") && (mode==live || mode==ended)) {
+      Visits saved;
+      if (!saved.transfer(false)) {Serial.print("SIM STORAGE ERROR\n"); return;}
+      visits=saved;
       mode=running; previous=position=points=meters=0; linked=interpolate=false; trail=0; last=now-1000;
     }
     if (!std::strcmp(line,"pause") && mode==running) {mode=paused; linked=interpolate=false;}
@@ -68,6 +117,11 @@ struct MissionBench {
     if ((mode!=running && mode!=paused) || uint32_t(now-last)<1000) return;
     last=now;
     if (mode==running) {
+      unsigned cell=(position/40)%6;
+      if ((position%40<=20 && !visits.mark(cell)) ||
+          (position%40>=20 && !visits.mark((cell+1)%6))) {
+        mode=ended; Serial.print("SIM STORAGE ERROR\n"); return;
+      }
       interpolate=linked;
       if (linked) {
         trail|=1ULL<<((previous/5)%48);
