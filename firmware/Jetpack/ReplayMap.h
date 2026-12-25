@@ -1,0 +1,92 @@
+#pragma once
+#include "Replay.h"
+#include "SimMap.h"
+
+namespace replay {
+constexpr float h=.8660254f, pitch=76;
+inline bool visited(int q,int r) {
+  for (unsigned i=0;i<seen;++i) {
+    auto c=cell(i);
+    if (c.q==q && c.r==r) return true;
+  }
+  return false;
+}
+struct Edge {
+  float x=0,y=0,d=4096;
+  explicit Edge(Point p) {
+    for (unsigned i=0;i<seen;++i) {
+      auto c=cell(i);
+      float u=c.q+.5f*c.r-p.x,v=c.r*h-p.y;
+      if (u*u+v*v>(d+1)*(d+1)) continue;
+      for (auto n:simmap::neighbors) {
+        if (visited(c.q+n.q,c.r+n.r)) continue;
+        float nx=n.q+.5f*n.r,ny=n.r*h;
+        float t=fmaxf(-h/3,fminf(h/3,u*ny-v*nx));
+        float a=u+nx*.5f-ny*t,b=v+ny*.5f+nx*t;
+        float len=sqrtf(a*a+b*b);
+        if (len<d) {d=len; x=a; y=b;}
+      }
+    }
+    if (d>0) {x/=d; y/=d;}
+  }
+};
+inline void raster(Point p) {
+  auto& pixels=simmap::map;
+  std::memset(pixels,0,sizeof pixels);
+  int row=lroundf(p.y/h);
+  for (int r=row-4;r<=row+4;++r) {
+    int col=lroundf(p.x-.5f*r);
+    for (int q=col-3;q<=col+3;++q) {
+      int cx=120+lroundf(pitch*(q+.5f*r-p.x)), cy=120+lroundf(pitch*(r*h-p.y));
+      int fill=visited(q,r)?1:2;
+      for (int dy=-44;dy<=44;++dy) {
+        if (cy+dy<0 || cy+dy>=240) continue;
+        int half=int(fminf(pitch/2,pitch-2*h*abs(dy)))-1;
+        for (int x=cx-half;x<=cx+half;++x)
+          if (x>=0 && x<240) pixels[(cy+dy)*240+x]=fill;
+      }
+    }
+  }
+  for (unsigned i=0;i<=index;++i) {
+    auto a=point(i),b=i==index?p:point(i+1);
+    if (i!=index && b.gap()) continue;
+    if (fabsf(a.x-p.x)>4 || fabsf(a.y-p.y)>4) continue;
+    int steps=1+int(pitch*fmaxf(fabsf(b.x-a.x),fabsf(b.y-a.y)));
+    for (int j=0;j<=steps;++j) {
+      float f=float(j)/steps;
+      int x=120+lroundf(pitch*(a.x-p.x+f*(b.x-a.x)));
+      int y=120+lroundf(pitch*(a.y-p.y+f*(b.y-a.y)));
+      for (int v=y-1;v<=y+1;++v) for (int u=x-1;u<=x+1;++u)
+        if (v>=0 && v<240 && u>=0 && u<240) pixels[v*240+u]=3;
+    }
+  }
+}
+template<class Display> void draw(Display& panel,uint32_t now) {
+  if (!dirty && (state!=running || uint32_t(now-painted)<250)) return;
+  dirty=false; painted=now;
+  float speed; Point p=current(speed); Edge edge(p);
+  raster(p);
+  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF};
+  static uint16_t strip[1440];
+  for (int top=0;top<240;top+=6) {
+    for (int i=0;i<1440;++i) {
+      int x=i%240-120,y=top+i/240-120,r=x*x+y*y;
+      auto& pixel=strip[i];
+      pixel=r>119*119?0:r>=113*113?0x21EA:colors[simmap::map[top*240+i]];
+      float along=x*edge.x+y*edge.y;
+      if (along>=100 && 2*fabsf(y*edge.x-x*edge.y)<=117-along) pixel=0x07ff;
+      if (r<=36) pixel=r<=16?0xffff:0x07ff;
+    }
+    panel.drawRGBBitmap(0,top,strip,240,6);
+  }
+  auto label=[&](int y,int size,const char* s) {
+    panel.setTextColor(0xffff); panel.setTextSize(size);
+    panel.setCursor(120-3*size*int(std::strlen(s)),y); panel.print(s);
+  };
+  char text[48];
+  std::snprintf(text,sizeof text,"RIDE %s",status()); label(34,2,text);
+  std::snprintf(text,sizeof text,"%.1f KM/H",double(speed)); label(55,2,text);
+  std::snprintf(text,sizeof text,"%ld m",lroundf(edge.d*p.scale)); label(157,3,text);
+  std::snprintf(text,sizeof text,"%.2f KM  %u SP  %u SEC",p.mm()/1e6,seen,large); label(190,1,text);
+}
+}

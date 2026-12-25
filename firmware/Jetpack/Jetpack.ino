@@ -2,6 +2,7 @@
 #include "MissionBench.h"
 #include "GpsInput.h"
 #include "SimMap.h"
+#include "ReplayMap.h"
 #include <cstdio>
 #include <cstring>
 #ifdef ARDUINO
@@ -26,6 +27,10 @@ void showStatus(uint32_t now) {
   static unsigned location=0;
   static unsigned phase=0;
   static uint64_t drawnTrail=0;
+  if (replay::active) {
+    displayed=MissionBench::ended; phase=99;
+    replay::draw(screenTFT,now); return;
+  }
   if (bench.mode!=MissionBench::live) {
     // Interpolate only a known, uninterrupted segment; never extrapolate a fix.
     unsigned frame=bench.mode==MissionBench::running && bench.interpolate
@@ -92,7 +97,7 @@ void showStatus(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.4.2 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.5.0 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   reportFlash();
 #ifdef ARDUINO
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
@@ -115,7 +120,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.4.2");
+  screenTFT.print("v0.5.0");
 }
 
 // Animate only the perimeter, without clearing the logo.
@@ -144,7 +149,7 @@ void loop() {
   gpsInput.sky.expire(now);
   bench.tick(now);
   showStatus(now);
-  if (bench.mode==MissionBench::live) orbit(now);
+  if (bench.mode==MissionBench::live && !replay::active) orbit(now);
   if (uint32_t(now - lastReport) >= 1000) {
     lastReport = now;
     const gps::Fix fix=gpsInput.fix(now);
@@ -156,6 +161,7 @@ void loop() {
       static_cast<unsigned long>(gpsInput.errors),
       gpsInput.used(now),gpsInput.sky.view,gpsInput.sky.peak,fix.valid ? "yes" : "no");
     Serial.print(report);
+    if (replay::active) replay::report();
     if (bench.mode!=MissionBench::live) {
       std::snprintf(report,sizeof report,"%s points=%u meters=%u\n",bench.status(),bench.points,bench.meters);
       Serial.print(report);

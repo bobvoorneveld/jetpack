@@ -4,6 +4,7 @@
 
 // Synthetic fixture only: six 40 m legs. No pre-filled cells.
 namespace simmap {
+inline uint8_t map[240*240];
 struct Cell { int q,r; };
 constexpr Cell neighbors[]={{0,-1},{1,-1},{1,0},{0,1},{-1,1},{-1,0}};
 constexpr float cosine30=0.8660254f;
@@ -45,7 +46,6 @@ struct Scene {
 // Render once into an indexed map, then sample it into rotated RGB565 strips.
 template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan,uint64_t trail,
                                   const uint8_t* labels) {
-  static uint8_t map[240*240];
   constexpr uint16_t palette[]={0x21EA,0x136D,0x0884,0x07FF};
   static uint16_t strip[240*6];
   constexpr int pitch=44;

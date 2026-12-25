@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #43 and #44. **v0.4.2 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.5.0 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
@@ -11,6 +11,16 @@ In `sim`, the centred Delta rides a repeating six-leg loop on a fixed synthetic 
 The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. Starting a new simulation clears it. The renderer targets four phases per one-second sample with eased camera turns and transparent range text. It can lag by up to three phases. The nearest edge can still change suddenly. No extra fixes are generated.
 
 `NO SYNC` is literal: no persistent track storage, sync, Wi-Fi setup or hardware acceptance in this sketch.
+
+## Local playback (same sketch)
+
+On macOS close Serial Monitor, run `Play.command` with Python 3.9+, select a timestamped GPX and confirm the trusted Jetpack port. USB is not authenticated or encrypted. The local sender transfers only the first 10 km of horizontal distance, using relative grid coordinates and elapsed times. The shape is still sensitive. Never publish tracks or payloads. Use generated synthetic tracks for tests.
+
+`ride` starts automatically after transfer and replays from RAM at original timing. North is up. The white centre dot stays fixed; the cyan trail and visited Sparks scroll underneath. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
+
+`reset` returns to GPS and clears both bench visit histories, not device settings or the RAM source. Send `ride` again for a blank start. Without reset, the last replay's first-touch counts and payload CRC survive in NVS; reload the same route after power loss. A different replay replaces this single slot. The separate `sim` loop also persists visited cells, not the trail. No Mission import or sync.
+
+Limits: 2200 samples, 512 combined cells, 24 hours, local tracks only. Run `python3 -B replay/test_player.py` from firmware with `JETPACK_HOST` set to the compiled `tests/replay.cpp` executable for synthetic end-to-end testing.
 
 ## Wiring and build
 

@@ -1,4 +1,5 @@
 #pragma once
+#include "Replay.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -80,7 +81,7 @@ struct MissionBench {
   bool linked=false;
   uint64_t trail=0; // One bit per five-metre segment of the synthetic loop.
   bool interpolate=false;
-  char line[10]{};
+  char line[208]{};
   unsigned length=0;
   const char* status() const {
     return mode==running ? "SIM RUN" : mode==paused ? "SIM PAUSE" : "SIM END";
@@ -88,9 +89,13 @@ struct MissionBench {
   void command(uint32_t now) {
     if (!std::strcmp(line,"reset")) {
       Visits empty;
-      if (!empty.transfer(true)) {Serial.print("RESET FAILED\n"); return;}
+      if (!empty.transfer(true) || !replay::clear()) {Serial.print("RESET FAILED\n"); return;}
       *this=MissionBench{};
       Serial.print("RESET SIM hexes=0\n");
+      return;
+    }
+    if (replay::command(line,now)) {
+      if (replay::active || replay::loading) mode=live;
       return;
     }
     if (!std::strcmp(line,"flash")) reportFlash();
@@ -106,7 +111,8 @@ struct MissionBench {
     if (!std::strcmp(line,"stop") && mode!=live) mode=ended;
   }
   void tick(uint32_t now) {
-    for (int n=0;n<32 && Serial.available()>0;++n) {
+    replay::advance(now);
+    for (int n=0;n<224 && Serial.available()>0;++n) {
       int c=Serial.read();
       if (c=='\n' || c=='\r') {
         if (length && length<sizeof line) {line[length]=0; command(now);}
