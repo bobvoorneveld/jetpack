@@ -39,6 +39,8 @@ struct MissionBench {
   uint32_t last=0;
   unsigned position=0, points=0, meters=0, previous=0;
   bool linked=false;
+  uint64_t trail=0; // One bit per five-metre segment of the synthetic loop.
+  bool interpolate=false;
   char line[10]{};
   unsigned length=0;
   const char* status() const {
@@ -48,9 +50,9 @@ struct MissionBench {
     if (!std::strcmp(line,"flash")) reportFlash();
     if (!std::strcmp(line,"gps")) mode=live;
     if (!std::strcmp(line,"sim") && (mode==live || mode==ended)) {
-      mode=running; previous=position=points=meters=0; linked=false; last=now-1000;
+      mode=running; previous=position=points=meters=0; linked=interpolate=false; trail=0; last=now-1000;
     }
-    if (!std::strcmp(line,"pause") && mode==running) {mode=paused; linked=false;}
+    if (!std::strcmp(line,"pause") && mode==running) {mode=paused; linked=interpolate=false;}
     if (!std::strcmp(line,"resume") && mode==paused) mode=running;
     if (!std::strcmp(line,"stop") && mode!=live) mode=ended;
   }
@@ -66,7 +68,11 @@ struct MissionBench {
     if ((mode!=running && mode!=paused) || uint32_t(now-last)<1000) return;
     last=now;
     if (mode==running) {
-      if (linked) meters+=position-previous;
+      interpolate=linked;
+      if (linked) {
+        trail|=1ULL<<((previous/5)%48);
+        meters+=position-previous;
+      }
       previous=position; linked=true; ++points;
     }
     position+=5;

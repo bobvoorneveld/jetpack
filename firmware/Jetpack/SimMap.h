@@ -15,10 +15,11 @@ struct Scene {
     for (auto c:cells) if (c.q==q && c.r==r) return true;
     return false;
   }
-  explicit Scene(unsigned meters) : fraction((meters%40)/40.f) {
+  int turn;
+  explicit Scene(unsigned meters,float extra=0) : fraction(((meters%40)+extra)/40.f) {
     // Rotate axial coordinates so the active leg always runs up the screen
     // from (-1,1) to (-1,0). Rider is the screen origin.
-    int turn=(meters/40+2)%6;
+    turn=(meters/40+2)%6;
     int index=0;
     for (auto c:explored) {
       for (int i=0;i<turn;++i) c={c.q+c.r,-c.q};
@@ -39,34 +40,63 @@ struct Scene {
   }
 };
 
-// Six rows at a time: no full framebuffer on the microcontroller.
-template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan) {
+// Render once into an indexed map, then sample it into rotated RGB565 strips.
+template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan,uint64_t trail,
+                                  const uint8_t* labels) {
+  static uint8_t map[240*240];
+  constexpr uint16_t palette[]={0x21EA,0x136D,0x0884,0x07FF};
   static uint16_t strip[240*6];
   constexpr int pitch=44;
-  for (int top=0;top<240;top+=6) {
-    for (auto& pixel:strip) pixel=0x21EA;
+  for (auto& pixel:map) pixel=0;
+  {
     for (int col=-4;col<=4;++col) for (int row=-5;row<=5;++row) {
       int cy=120+lroundf(pitch*(row+col*.5f+scene.fraction));
-      if (cy<top-22 || cy>top+27) continue;
       int cx=120+lroundf(pitch*col*cosine30);
-      uint16_t fill=scene.visited(col-1,row+1) ? 0x136D : 0x0884;
-      for (int j=0;j<6;++j) {
-        int dy=std::abs(top+j-cy);
-        if (dy>=22) continue;
+      uint8_t fill=scene.visited(col-1,row+1) ? 1 : 2;
+      for (int j=cy-21;j<=cy+21;++j) {
+        if (j<0 || j>=240) continue;
+        int dy=std::abs(j-cy);
         int half=int((pitch-dy)*.57735027f)-1;
         for (int x=cx-half;x<=cx+half;++x)
-          if (x>=0 && x<240) strip[j*240+x]=fill;
+          if (x>=0 && x<240) map[j*240+x]=fill;
       }
     }
+    for (int s=0;s<48;++s) {
+      if (!(trail & (1ULL<<s))) continue;
+      int leg=(s/8+6-scene.turn)%6;
+      auto a=neighbors[leg], b=neighbors[(leg+1)%6];
+      for (int k=0;k<=6;++k) {
+        float u=((s%8)+k/6.f)/8;
+        float col=a.q+1+(b.q-a.q)*u, row=a.r-1+(b.r-a.r)*u;
+        int x=120+lroundf(pitch*col*cosine30);
+        int y=120+lroundf(pitch*(row+col*.5f+scene.fraction));
+        for (int j=y-1;j<=y+1;++j) if (j>=0 && j<240)
+          for (int i=x-1;i<=x+1;++i) if (i>=0 && i<240) map[j*240+i]=3;
+      }
+    }
+  }
+  // Ease the camera into each 60-degree bend over the last quarter-leg.
+  float t=fmaxf(0,4*scene.fraction-3);
+  float angle=t*t*(3-2*t)*1.04719755f;
+  float cs=cosf(angle),sn=sinf(angle);
+  float dx=cs*scene.dx+sn*scene.dy, dy=cs*scene.dy-sn*scene.dx;
+  for (int top=0;top<240;top+=6) {
     for (int i=0;i<1440;++i) {
       int x=i%240-120,y=top+i/240-120,r2=x*x+y*y;
       auto& p=strip[i];
       if (r2>119*119) {p=0; continue;}
       if (r2>=113*113) p=r2<116*116 ? 0x44D4 : 0x0884;
-      if ((std::abs(x)<=58 && y>=-79 && y<=-58) ||
-          (std::abs(x)<=45 && y>=40 && y<=84)) p=0x0002;
-      float along=x*scene.dx+y*scene.dy;
-      if (along>=100 && 2*fabsf(y*scene.dx-x*scene.dy)<=117-along) p=cyan;
+      else {
+        int u=120+lroundf(cs*x-sn*y), v=120+lroundf(sn*x+cs*y);
+        p=palette[map[v*240+u]];
+      }
+      if (std::abs(x)<=58 && y>=-79 && y<=-58) p=0x0002;
+      float along=x*dx+y*dy;
+      if (along>=100 && 2*fabsf(y*dx-x*dy)<=117-along) p=cyan;
+      if (labels && x>=-60 && x<60 && y>=-80 && y<80) {
+        int bit=(y+80)*120+x+60;
+        if (labels[bit/8] & (128>>(bit%8))) p=y<0 ? cyan : 0xFFFF;
+      }
       if (y>=-15 && y<=11 && 2*std::abs(x)<=y+15 && y<=5+std::abs(x)/2)
         p=x<0 ? 0xFFFF : cyan;
     }

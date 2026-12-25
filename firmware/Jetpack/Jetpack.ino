@@ -24,12 +24,35 @@ void showStatus(uint32_t now) {
   char label[24], strength[24];
   static auto displayed=MissionBench::live;
   static unsigned location=0;
+  static unsigned phase=0;
+  static uint64_t drawnTrail=0;
   if (bench.mode!=MissionBench::live) {
-    if (displayed==bench.mode && location==bench.previous) return;
-    displayed=bench.mode; location=bench.previous;
-    simmap::Scene scene(location);
-    simmap::draw(screenTFT,scene,iceColor);
+    // Interpolate only a known, uninterrupted segment; never extrapolate a fix.
+    unsigned frame=bench.mode==MissionBench::running && bench.interpolate
+      ? uint32_t(now-bench.last)/250 : 3;
+    if (displayed==bench.mode && location==bench.previous && phase==frame && drawnTrail==bench.trail) return;
+    displayed=bench.mode; location=bench.previous; phase=frame; drawnTrail=bench.trail;
+    simmap::Scene scene(frame==3 ? location : location-5,frame==3 ? 0.f : (frame+1)*1.25f);
     std::snprintf(label,sizeof label,"%ld m",lroundf(scene.range*40));
+#ifdef ARDUINO
+    static GFXcanvas1 mask(120,160);
+    if (mask.getBuffer()) {
+      mask.fillScreen(0);
+      mask.setTextColor(1);
+      mask.setTextSize(2);
+      mask.setCursor(60-6*int(std::strlen(bench.status())),4);
+      mask.print(bench.status());
+      mask.setTextSize(3);
+      mask.setCursor(60-9*int(std::strlen(label)),123);
+      mask.print(label);
+      mask.setTextSize(1);
+      mask.setCursor(39,152);
+      mask.print("NO SYNC");
+      simmap::draw(screenTFT,scene,iceColor,bench.trail,mask.getBuffer());
+      return;
+    }
+#endif
+    simmap::draw(screenTFT,scene,iceColor,bench.trail,nullptr);
     screenTFT.setTextColor(iceColor);
     screenTFT.setTextSize(2);
     screenTFT.setCursor(120-6*int(std::strlen(bench.status())),44);
@@ -69,7 +92,7 @@ void showStatus(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.4.1 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.4.2 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   reportFlash();
 #ifdef ARDUINO
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
@@ -92,7 +115,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.4.1");
+  screenTFT.print("v0.4.2");
 }
 
 // Animate only the perimeter, without clearing the logo.
