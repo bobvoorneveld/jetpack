@@ -1,12 +1,14 @@
 # First Mission bench firmware
 
-Refs #43 and #44. **v0.4.0 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.4.1 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
 - `flash` repeats the read-only startup report in bytes. `DEFAULT` means the expected OTA and data partition sizes and offsets were found with sufficient reported flash. `BLOCKED` means unknown or different. Neither result proves writable capacity or safe persistence.
 
-No track storage, sync, Wi-Fi setup or hardware acceptance in this sketch. Host tests initially failed for missing flash reporting and simulation output, then passed with the bench implementation.
+In `sim`, the centred Delta rides a repeating six-leg loop on a fixed synthetic map (40 m between centres, not real JetGrid data). Teal cells represent prior visits. The cyan rim arrow and white distance target the same closest exposed edge point, not total ride distance. The map turns with the heading. Pause freezes the recorded location while the virtual rider continues. Check colour order, contrast, clipping and GPS reception during redraws on the physical panel.
+
+`NO SYNC` is literal: no track storage, sync, Wi-Fi setup or hardware acceptance in this sketch.
 
 ## Wiring and build
 

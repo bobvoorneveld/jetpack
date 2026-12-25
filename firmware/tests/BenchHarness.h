@@ -23,6 +23,13 @@ int pin=-1, red=-1, green=-1, blue=-1;
 void rgbLedWrite(int gpio,int r,int g,int b) { pin=gpio; red=r; green=g; blue=b; }
 struct Bus { int clk=-1,data=-1; void begin(int c,int,int d,int) {clk=c;data=d;} } SPI;
 struct Panel {
+  static inline uint16_t frame[240][240]{};
+  static inline unsigned strips=0;
+  void drawRGBBitmap(int x,int y,uint16_t* pixels,int w,int h) {
+    assert(x>=0 && y>=0 && w>0 && h>0 && x+w<=240 && y+h<=240);
+    for (int row=0;row<h;++row) std::memcpy(&frame[y+row][x],pixels+row*w,w*sizeof(uint16_t));
+    ++strips;
+  }
   int dc,cs,rst,triangles=0,dots=0,clears=0;
   bool title=false,version=false;
   std::vector<std::string> text;
@@ -31,7 +38,7 @@ struct Panel {
   void fillRect(int,int,int,int,int) { ++clears; }
   void fillTriangle(int,int,int,int,int,int,int) {++triangles;}
   void fillCircle(int,int,int,int) {++dots;}
-  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.4.0");}
+  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.4.1");}
 };
 struct Adafruit_GC9A01A : Panel {
   Adafruit_GC9A01A(Bus*,int d,int c,int r):Panel{d,c,r,0,0,0,false,false,{}} {probe=this;}

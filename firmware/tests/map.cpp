@@ -1,0 +1,37 @@
+#include "BenchHarness.h"
+#include "../Jetpack/Jetpack.ino"
+
+void tick(const char* line="") {
+  Serial.input=line; clockNow+=1000; loop();
+}
+int main() {
+  setup(); tick("sim\n");
+  assert(Panel::strips && "missing map");
+  assert(screenTFT.text[screenTFT.text.size()-2]=="20 m");
+  assert(screenTFT.text.back()=="NO SYNC");
+  uint16_t start[240][240];
+  std::memcpy(start,Panel::frame,sizeof start);
+  bool changedDirection=false;
+  for (int i=0;i<48;++i) {
+    int arrow=0,grid=0,visited=0;
+    for (int y=0;y<240;++y) for (int x=0;x<240;++x) {
+      int radius2=(x-120)*(x-120)+(y-120)*(y-120);
+      auto color=Panel::frame[y][x];
+      if (radius2>119*119) assert(!color);
+      if (radius2>=99*99 && color==iceColor) {
+        ++arrow;
+        if (start[y][x]!=color) changedDirection=true;
+      }
+      grid+=color==0x21EA; visited+=color==0x136D;
+    }
+    assert(arrow>50 && grid>500 && visited>500);
+    tick();
+    if (!i) assert(std::memcmp(start,Panel::frame,sizeof start)!=0);
+  }
+  assert(changedDirection && !std::memcmp(start,Panel::frame,sizeof start));
+  tick("pause\n"); auto frozen=Panel::strips; tick(); assert(frozen==Panel::strips);
+  tick("resume\n"); assert(Panel::strips>frozen);
+  screenTFT.text.clear(); tick("gps\n");
+  assert(screenTFT.text.at(0)=="JETPACK" && screenTFT.text.at(2)=="NO GPS DATA");
+  puts("PASS: clipped, moving round map, rim guidance, lap, pause and live restoration");
+}

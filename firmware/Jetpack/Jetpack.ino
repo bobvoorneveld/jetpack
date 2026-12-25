@@ -1,6 +1,7 @@
 // Jetpack | First Mission — ESP32S3 Dev Module, USB-to-UART programming port.
 #include "MissionBench.h"
 #include "GpsInput.h"
+#include "SimMap.h"
 #include <cstdio>
 #include <cstring>
 #ifdef ARDUINO
@@ -16,20 +17,38 @@ constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
 Adafruit_GC9A01A screenTFT(&SPI, lcdDC, lcdCS, lcdRST);
 constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
 
+void drawSplash();
 void showStatus(uint32_t now) {
   static const char* previous=nullptr;
   static char counts[24]{}, signal[24]{};
   char label[24], strength[24];
-  const char* status;
-  if (bench.mode==MissionBench::live) {
-    status=gpsInput.status(now);
-    std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
-    std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
-  } else {
-    status=bench.status();
-    std::snprintf(label,sizeof label,"%u POINTS",bench.points);
-    std::snprintf(strength,sizeof strength,"%u m",bench.meters);
+  static auto displayed=MissionBench::live;
+  static unsigned location=0;
+  if (bench.mode!=MissionBench::live) {
+    if (displayed==bench.mode && location==bench.previous) return;
+    displayed=bench.mode; location=bench.previous;
+    simmap::Scene scene(location);
+    simmap::draw(screenTFT,scene,iceColor);
+    std::snprintf(label,sizeof label,"%ld m",lroundf(scene.range*40));
+    screenTFT.setTextColor(iceColor);
+    screenTFT.setTextSize(2);
+    screenTFT.setCursor(120-6*int(std::strlen(bench.status())),44);
+    screenTFT.print(bench.status());
+    screenTFT.setTextColor(0xFFFF);
+    screenTFT.setTextSize(3);
+    screenTFT.setCursor(120-9*int(std::strlen(label)),163);
+    screenTFT.print(label);
+    screenTFT.setTextSize(1);
+    screenTFT.setCursor(99,192);
+    screenTFT.print("NO SYNC");
+    return;
   }
+  if (displayed!=MissionBench::live) {
+    displayed=MissionBench::live; previous=nullptr; drawSplash();
+  }
+  const char* status=gpsInput.status(now);
+  std::snprintf(label,sizeof label,"USED:%s VIEW:%s",gpsInput.used(now),gpsInput.sky.view);
+  std::snprintf(strength,sizeof strength,"PEAK %s dBHz",gpsInput.sky.peak);
   if (previous && !std::strcmp(previous,status) && !std::strcmp(counts,label) && !std::strcmp(signal,strength)) return;
   previous=status;
   std::strcpy(counts,label);
@@ -50,11 +69,19 @@ void showStatus(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.4.0 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.4.1 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   reportFlash();
+#ifdef ARDUINO
+  gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
+#endif
   gpsPort.begin(9600, SERIAL_8N1, 4, -1);
   SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
   screenTFT.begin(8000000);
+  drawSplash();
+  showStatus(millis());
+}
+
+void drawSplash() {
   screenTFT.fillScreen(spaceColor);
   screenTFT.fillTriangle(120,32,90,82,120,70,0xFFFF);
   screenTFT.fillTriangle(120,32,150,82,120,70,iceColor);
@@ -65,8 +92,7 @@ void setup() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.4.0");
-  showStatus(millis());
+  screenTFT.print("v0.4.1");
 }
 
 // Animate only the perimeter, without clearing the logo.
@@ -84,7 +110,6 @@ void orbit(unsigned long now) {
 }
 
 void loop() {
-  orbit(millis());
   static uint32_t lastReport = 0;
   const uint32_t now = millis();
   // Bound work per iteration so a noisy UART cannot starve the display.
@@ -96,6 +121,7 @@ void loop() {
   gpsInput.sky.expire(now);
   bench.tick(now);
   showStatus(now);
+  if (bench.mode==MissionBench::live) orbit(now);
   if (uint32_t(now - lastReport) >= 1000) {
     lastReport = now;
     const gps::Fix fix=gpsInput.fix(now);
