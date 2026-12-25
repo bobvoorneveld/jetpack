@@ -1,0 +1,67 @@
+# First Fix bench firmware
+
+Refs #43. Version **v0.3.1 First Fix**. Developed and cross-compiled on the maintainer's Mac using the existing Arduino IDE installation. No upload or physical GPS acceptance is implied by these checks.
+
+## Wiring and build
+
+Use the existing ESP32-S3 prototype, not the compact custom-PCB proposal. Keep USB disconnected while changing wiring. The purchased NEO6MV2 carrier is advertised by its retailer for 3.3–5 V input; this bench setup uses 3.3 V.
+
+| GPS carrier | ESP32-S3 | Purpose |
+|---|---|---|
+| VCC | 3V3 | Carrier supply |
+| GND | GND | Shared ground |
+| TXD | GPIO4 | GPS data into the ESP32 |
+| RXD / PPS | Unconnected | Not needed for receive-only test |
+
+Receiver UART1 uses 9600 baud, 8N1, RX GPIO4 and no TX pin on a freshly constructed UART. The GPS baud rate is an initial receiver assumption; a red power/status LED does not establish a working data link. Existing TFT remains DC9, CS10, MOSI11, CLK12, RST13. RGB GPIO48 is explicitly switched off and no longer pulsed.
+
+Open `Jetpack/Jetpack.ino` in Arduino IDE; select **ESP32S3 Dev Module** and the existing USB-to-UART programming port. Compilation verified with `esp32:esp32:esp32s3`, Espressif core **4.0.0**, Adafruit GC9A01A **1.2.0**, GFX **2.0.1**, BusIO **1.17.4**. Existing packages were not changed. Default CLI board options were tested; this does not assert a GUI selection or physical upload.
+
+Serial Monitor: **115200 baud**. The heartbeat separates accepted GGA/RMC/GSV sentences, ignored unsupported frames with valid checksums, and errors (including malformed or out-of-sequence frames). No raw NMEA or coordinates are logged.
+
+`USED` (serial `satellites`) is the latest GGA count, expiring after two seconds independently of void RMC. `VIEW` and `PEAK` show the last complete legacy GSV cycle's reported satellites in view and strongest reported C/N0 in dB-Hz. These expire after five seconds. `--` means unavailable, not zero. GSV never establishes a position. Synthetic sketch tests failed before counter separation, sky reporting and independent display counts respectively, then passed. v0.3.1 target build: 352953 bytes program, 24752 bytes globals.
+
+## Status meanings
+
+- `NO GPS DATA`: no UART bytes received since boot.
+- `GPS DATA INVALID`: bytes are arriving but no fresh supported, checksum-valid GPS sentence is available. This can also mean unsupported message types only; check baud/wiring/receiver configuration.
+- `GPS SEARCH`: fresh supported GPS messages, no valid position.
+- `GPS FIX`: fresh position accepted by the parser, not independent proof of geographic accuracy.
+- `GPS DATA LOST`: no UART bytes for at least two seconds after earlier data. Counter totals do not reset.
+
+The display shows the same status and satellite count, updating its central status area only when these change. The perimeter animation remains a liveness indication. This is diagnostic bench firmware, not a Mission recorder, BLE provisioning app or complete navigation firmware.
+
+## Verification evidence
+
+Before edits, both original Mac firmware test programs passed under strict C++17. After GitHub history synchronization, the full existing firmware host suite and all 22 Swift package tests passed. Original local iOS changes and unrelated unpublished commits were preserved.
+
+Genuine vertical RED → GREEN slices were observed before each corresponding implementation:
+
+1. RGB-off assertion failed against the original pulse, then passed after explicit startup black and removal of loop pulsing.
+2. Actual-sketch harness failed for missing First Fix startup diagnostic, then passed for USB115200, UART1 RX4/9600/no-TX and periodic no-data heartbeat.
+3. Injected synthetic checksum-valid no-fix GGA failed to report searching, then passed after bounded framing/parser integration.
+4. Searching status was missing from TFT calls, then passed after status rendering with unchanged-state redraw suppression.
+5. UART silence after a synthetic valid fix incorrectly reported searching, then passed with explicit data-loss status and expired fix.
+6. An overflowed frame incorrectly accepted an embedded fresh frame before the newline, then passed after discard-through-newline handling.
+7. Embedded CR corruption was silently removed, then passed after preserving control bytes for parser rejection.
+
+Additional post-implementation regression coverage checks fragmented messages, checksum rejection, byte/message counter rollover, two-second expiry across clock rollover, one-second Serial scheduling across rollover, fixed maximum UART work per loop and absence of raw coordinate logs. These are regression checks, not retroactively claimed test-first evidence.
+
+`Jetpack/GpsParser.h` is a deliberate byte-identical copy of `gps/gps.hpp` so Arduino IDE can compile the sketch independently of parent-directory include rules. Check identity when updating either file:
+
+```sh
+cmp gps/gps.hpp Jetpack/GpsParser.h
+```
+
+Run from `firmware` on macOS, using a job-owned scratch directory:
+
+```sh
+build_dir=$(mktemp -d "${TMPDIR%/}/jetpack-host.XXXXXX")
+for src in tests/*.cpp gps/tests/*.cpp wifi/tests/*.cpp; do
+  exe="$build_dir/$(printf '%s' "$src" | tr '/' '_')"
+  clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti "$src" -o "$exe"
+  "$exe"
+done
+```
+
+The old standalone pulse helper test remains as historical utility coverage; its success does not mean the physical RGB LED is enabled. Both GPS integration/framer tests also passed AddressSanitizer and UndefinedBehaviorSanitizer. Target compilation passed with **351281 bytes program / 24656 bytes globals** on the first successful build. Native screen readability, serial output on the real port, GPS supply/logic, outdoor fix, antenna and signal-loss behavior remain physical checks. No serial port was opened to capture real locations, and nothing was flashed.
