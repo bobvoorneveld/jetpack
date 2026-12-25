@@ -19,13 +19,13 @@ struct Console {
 // One sentinel pixel per label, so we can inspect the actual SPI strips
 // without reproducing Adafruit's font on the host.
 struct GFXcanvas1 {
-  uint8_t bits[24*30]{};
+  uint8_t bits[168*30]{};
   int x=0;
-  GFXcanvas1(int w,int h) { assert(w==240 && h==24); }
+  GFXcanvas1(int w,int h) { assert(w==240 && h==168); }
   uint8_t* getBuffer() { return bits; }
   void fillScreen(int) { std::memset(bits,0,sizeof bits); }
   void setTextColor(int) {} void setTextSize(int) {} void setTextWrap(bool) {}
-  void setCursor(int left,int y) { assert(y==0); x=left; }
+  void setCursor(int left,int y) { assert(y>=0 && y<168); x=left+y*240; }
   void print(const char*) { bits[x/8]|=0x80>>(x%8); }
 };
 std::uint32_t clockNow=1500;

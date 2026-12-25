@@ -2,7 +2,25 @@
 #include "../Jetpack/Jetpack.ino"
 #include <iostream>
 
+static void checkCourse() {
+  const replay::Point path[]={{0,0,0,0,100},{1000,1,0,100000,100},
+    {2000,1,-1,200000,100},{3000,1,-1,200000,100},
+    {9000,9,9,0x80000000u|200000,100},{10000,8,9,300000,100}};
+  std::memcpy(replay::bytes,path,sizeof path);
+  replay::count=6;
+  auto check=[](unsigned i,unsigned ms,float x,float y) {
+    replay::index=i; replay::elapsed=ms;
+    float angle=replay::course();
+    assert(fabsf(sinf(angle)-x)<.001f && fabsf(-cosf(angle)-y)<.001f);
+  };
+  check(0,0,1,0); check(1,1000,.7071f,-.7071f);
+  check(2,2500,0,-1); check(3,7000,0,-1);
+  check(4,9000,-1,0); check(5,10000,-1,0);
+  replay::index=replay::elapsed=replay::count=0;
+}
+
 int main(int argc,char**) {
+  checkCourse();
   setup();
   Serial.input="hello\n"; loop();
   assert(contains(Serial.text,"JP READY"));
@@ -28,6 +46,8 @@ int main(int argc,char**) {
   checkLabels();
   assert(screenTFT.text.size()==prints);
   assert(contains(Serial.text,"meters=80"));
+  // The fixture travels east. Its trail should extend down, not left.
+  assert(Panel::frame[132][120]==0x07ff && Panel::frame[120][108]!=0x07ff);
   Serial.input="pause\n"; loop(); clockNow+=5000; loop();
   assert(contains(Serial.text,"PAUSE meters=80"));
   Serial.input="resume\n"; loop(); clockNow+=2000000; loop();

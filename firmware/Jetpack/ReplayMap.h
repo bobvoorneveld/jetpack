@@ -6,7 +6,7 @@
 #endif
 
 namespace replay {
-// North stays up. Axial hex coordinates (q,r) become screen-aligned grid
+// Rasterize north-up first. Axial hex coordinates (q,r) become grid
 // coordinates (q + r/2, r*h): each row shifts half a cell to the right.
 // Subtract the rider position before scaling by pitch (pixels per spacing).
 constexpr float h=.8660254f, pitch=76;
@@ -73,6 +73,32 @@ inline void raster(Point p) {
     }
   }
 }
+// Clockwise from north in the raster (east is +x, south is +y).
+// Ignore tiny movements and never infer a bearing from a recording gap.
+inline bool bearing(unsigned i,float& angle) {
+  if (i+1>=count) return false;
+  auto a=point(i),b=point(i+1);
+  if (b.gap() || hypotf(b.x-a.x,b.y-a.y)*a.scale<.5f) return false;
+  angle=atan2f(b.x-a.x,a.y-b.y);
+  return true;
+}
+inline float course() {
+  float angle,other;
+  if (!bearing(index,angle)) {
+    // Hold the most recent usable direction at stops and at the finish.
+    for (unsigned i=index;i>0;--i) if (bearing(i-1,angle)) return angle;
+    return 0;
+  }
+  // Blend contiguous legs around their shared sample, via the shortest arc.
+  auto a=point(index),b=point(index+1);
+  float window=fminf(500.f,(b.ms-a.ms)*.5f);
+  float before=elapsed-a.ms,after=b.ms-elapsed;
+  if (before<window && index && bearing(index-1,other)) {
+    after=before;
+  } else if (!(after<window && bearing(index+1,other))) return angle;
+  float delta=other-angle;
+  return angle+.5f*(1-after/window)*atan2f(sinf(delta),cosf(delta));
+}
 template<class Display> void draw(Display& panel,uint32_t now) {
   // Throttle normal motion, but show state changes immediately (dirty).
   // The route clock runs independently in advance(), even on skipped frames.
@@ -80,21 +106,17 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   dirty=false; painted=now;
   float speed; Point p=current(speed); Edge edge(p);
   raster(p);
+  float angle=course(),cs=cosf(angle),sn=sinf(angle);
+  float dx=cs*edge.x+sn*edge.y,dy=cs*edge.y-sn*edge.x;
   // Printing after the map leaves a visible blank interval on every refresh.
-  // Reuse one 1-bit line (8 rows at size 3) and stamp only the glyphs onto
-  // the indexed map before sending any strips. The background stays visible.
-  static GFXcanvas1 mask(240,24);
+  // Keep the text in screen space so only the map and arrow turn.
+  static GFXcanvas1 mask(240,168);
   auto labels=[&](auto& target,bool stencil) {
     auto label=[&](int y,int size,const char* s) {
-      if (stencil) mask.fillScreen(0);
       target.setTextColor(stencil?1:0xffff);
       target.setTextSize(size);
-      target.setCursor(120-3*size*int(std::strlen(s)),stencil?0:y);
+      target.setCursor(120-3*size*int(std::strlen(s)),stencil?y-32:y);
       target.print(s);
-      if (!stencil) return;
-      const auto* bits=mask.getBuffer();
-      for (int i=0;i<240*8*size;++i)
-        if (bits[i/8] & (0x80>>(i%8))) simmap::map[y*240+i]=4;
     };
     char text[48];
     std::snprintf(text,sizeof text,"RIDE %s",status()); label(34,2,text);
@@ -102,8 +124,9 @@ template<class Display> void draw(Display& panel,uint32_t now) {
     std::snprintf(text,sizeof text,"%ld m",lroundf(edge.d*p.scale)); label(157,3,text);
     std::snprintf(text,sizeof text,"%.2f KM  %u SP  %u SEC",p.mm()/1e6,seen,large); label(190,1,text);
   };
-  if (mask.getBuffer()) { mask.setTextWrap(false); labels(mask,true); }
-  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF,0xffff};
+  const auto* bits=mask.getBuffer();
+  if (bits) { mask.fillScreen(0); mask.setTextWrap(false); labels(mask,true); }
+  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF};
   static uint16_t strip[1440];
   // Expand palette indices to display colors six rows at a time so we do
   // not need a second full-screen buffer for the rim, arrow and marker.
@@ -111,10 +134,18 @@ template<class Display> void draw(Display& panel,uint32_t now) {
     for (int i=0;i<1440;++i) {
       int x=i%240-120,y=top+i/240-120,r=x*x+y*y;
       auto& pixel=strip[i];
-      pixel=r>119*119?0:r>=113*113?0x21EA:colors[simmap::map[top*240+i]];
-      float along=x*edge.x+y*edge.y;
-      if (along>=100 && 2*fabsf(y*edge.x-x*edge.y)<=117-along) pixel=0x07ff;
+      pixel=r>119*119?0:0x21EA;
+      if (r<113*113) {
+        // Inverse rotation: each screen pixel samples one source pixel.
+        // The circular clip keeps both coordinates inside the square.
+        int u=120+lroundf(cs*x-sn*y),v=120+lroundf(sn*x+cs*y);
+        pixel=colors[simmap::map[v*240+u]];
+      }
+      float along=x*dx+y*dy;
+      if (along>=100 && 2*fabsf(y*dx-x*dy)<=117-along) pixel=0x07ff;
       if (r<=36) pixel=r<=16?0xffff:0x07ff;
+      int bit=(top-32)*240+i;
+      if (bits && bit>=0 && bit<240*168 && (bits[bit/8] & (0x80>>(bit%8)))) pixel=0xffff;
     }
     panel.drawRGBBitmap(0,top,strip,240,6);
   }
