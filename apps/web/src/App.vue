@@ -2,6 +2,7 @@
 import { ref, computed, watch } from "vue";
 import { type Mission, grid, basemap } from "./grid";
 import Account from "./Account.vue";
+import { parseMissions } from "./missions";
 const background = computed(() => basemap(large.value));
 const demo = ref<Mission[]>([]);
 const authorized = ref(false),
@@ -22,8 +23,11 @@ function undo() {
   }
 }
 let generation = 0;
+let pendingUniverse: AbortController | undefined;
 async function session(enabled: boolean) {
   const seq = ++generation;
+  pendingUniverse?.abort();
+  pendingUniverse = undefined;
   authorized.value = false;
   removed.value = undefined;
   demo.value = [];
@@ -34,8 +38,10 @@ async function session(enabled: boolean) {
   large.value = false;
   active.value = true;
   if (!enabled) return;
+  const request = (pendingUniverse = new AbortController());
   try {
     const res = await fetch("/universe.json", {
+      signal: request.signal,
       mode: "same-origin",
       cache: "no-store",
       redirect: "error",
@@ -43,11 +49,12 @@ async function session(enabled: boolean) {
     if (!res.ok) throw Error();
     const data = await res.json();
     if (seq !== generation) return;
-    if (!Array.isArray(data)) throw Error();
-    demo.value = data;
+    demo.value = parseMissions(data);
     authorized.value = true;
   } catch {
     if (seq === generation) unavailable.value = true;
+  } finally {
+    if (pendingUniverse === request) pendingUniverse = undefined;
   }
 }
 const missing = ref(new Set<string>());

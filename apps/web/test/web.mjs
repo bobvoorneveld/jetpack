@@ -147,7 +147,10 @@ async function staging(t, session = false) {
       headers["content-type"],
       request.postDataJSON(),
     ]);
-    return route.fulfill(replies.shift() ?? { status: 500 });
+    const reply = replies.shift() ?? { status: 500 };
+    if (reply.status === 204 && ["/v1/auth/login", "/v1/auth/passkey/login/verify"].includes(url.pathname)) session = true;
+    if (reply.status === 204 && url.pathname === "/v1/auth/logout") session = false;
+    return route.fulfill(reply);
   });
   await page.goto(origin);
   if (session) await page.locator(".field").waitFor();
@@ -176,6 +179,314 @@ test("restore a staging session without replacing the synthetic demo", async (t)
   await button("Sign in").waitFor();
   assert.deepEqual(posts, [post("logout", {}), post("logout", {})]);
 });
+for (const event of ["focus", "visibilitychange"]) {
+  test(`expired session on ${event} clears private state and account controls`, async (t) => {
+    const { page, button } = await staging(t, true);
+    await button("Canal loop").click();
+    await button("Remove Mission").click();
+    await button("Remove from demo").click();
+    await button("Devices").click();
+    await button("Pair device").click();
+    await page.route("**/v1/me", (route) => route.fulfill({ status: 401 }));
+    await page.evaluate((event) => {
+      (event === "focus" ? window : document).dispatchEvent(new Event(event));
+    }, event);
+    await button("Sign in").waitFor();
+    assert.equal(await page.locator(".field, aside, polyline, dialog[open]").count(), 0);
+    assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Signed in|Explorer 01/);
+  });
+}
+
+for (const event of ["focus", "visibilitychange"]) {
+  test(`account identity replacement on ${event} clears private state before loading the new account`, async (t) => {
+    const { page, button } = await staging(t, true);
+    await button("Canal loop").click();
+    await button("Remove Mission").click();
+    await button("Remove from demo").click();
+    await button("Sectors").click();
+    await button("Devices").click();
+    await button("Pair device").click();
+    await page.fill("aside input", "483291");
+    await button("Check code").click();
+    await button("Confirm pairing").click();
+    await button("Close").click();
+    await button("Add passkey").click();
+    await page.getByLabel("Current password").fill(credentials.password);
+    let universe;
+    await page.route("**/universe.json", (route) => { universe = route; });
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+    await page.evaluate((event) => {
+      (event === "focus" ? window : document).dispatchEvent(new Event(event));
+    }, event);
+    await page.getByText("Sign in to explore your map.").waitFor();
+    assert.equal(await page.locator(".field, aside, polyline, dialog[open], input[type=password]").count(), 0);
+    assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Explorer 01|Passkey added/);
+    assert.ok(universe, "replacement identity must request its own Universe");
+    await universe.fulfill({ path: new URL("../private/universe.json", import.meta.url).pathname });
+    await page.locator(".field").waitFor();
+    assert.equal(await button("Sparks").getAttribute("aria-pressed"), "true");
+    assert.ok(await button("Canal loop").isVisible());
+    assert.equal(await button("Undo").count(), 0);
+    await button("Devices").click();
+    assert.equal(await button("Explorer 01").count(), 0);
+  });
+}
+
+for (const method of ["password", "passkey"]) {
+  test(`account identity replacement after ${method} login clears the original account`, async (t) => {
+    const fixture = method === "passkey" ? await register(t) : await staging(t);
+    const { page, button, replies } = fixture;
+    if (method === "passkey") {
+      replies.push({ status: 204 }, { json: { options: requestOptions, challengeId: "identity-login" } }, { status: 204 });
+      await button("Log out").click();
+      await button("Sign in").waitFor();
+      await button(passkeyLogin).click();
+    } else {
+      replies.push({ status: 204 });
+      await openLogin(fixture);
+      await button("Sign in").click();
+    }
+    await page.locator(".field").waitFor();
+    await button("Canal loop").click();
+    await button("Remove Mission").click();
+    await button("Remove from demo").click();
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await button("Canal loop").waitFor();
+    assert.equal(await button("Undo").count(), 0);
+  });
+}
+
+test("explicit logout clears Mission edits, pairing and filters before signing back in", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button, replies } = fixture;
+  await button("Canal loop").click();
+  await button("Remove Mission").click();
+  await button("Remove from demo").click();
+  await button("Devices").click();
+  await button("Pair device").click();
+  await page.fill("aside input", "483291");
+  await button("Check code").click();
+  await button("Confirm pairing").click();
+  await button("Close").click();
+  await button("Sectors").click();
+  replies.push({ status: 204 }, { status: 204 });
+  await button("Log out").click();
+  await button("Sign in").waitFor();
+  assert.equal(await page.locator("aside, .field, polyline").count(), 0);
+  assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Explorer 01/);
+  await openLogin(fixture);
+  await button("Sign in").click();
+  await page.locator(".field").waitFor();
+  assert.equal(await button("Sparks").getAttribute("aria-pressed"), "true");
+  assert.ok(await button("Canal loop").isVisible());
+  await button("Devices").click();
+  assert.equal(await button("Explorer 01").count(), 0);
+});
+
+// Hold a completed response to exercise late continuations even when abort can
+// no longer cancel network delivery. Production must check its request epoch too.
+async function holdResponse(page, path) {
+  await page.evaluate((path) => {
+    const fetch = window.fetch;
+    window.__release = undefined;
+    window.__heldSignal = undefined;
+    let held = false;
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (!held && new URL(args[0], location.href).pathname === path) {
+        held = true;
+        window.__heldSignal = args[1]?.signal;
+        await new Promise((resolve) => { window.__release = resolve; });
+      }
+      return response;
+    };
+  }, path);
+}
+async function releaseResponse(page) {
+  const cancelled = await page.evaluate(() => {
+    const cancelled = window.__heldSignal?.aborted === true;
+    window.__release();
+    return cancelled;
+  });
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return cancelled;
+}
+
+test("a focus recheck supersedes initial restore without leaving account controls busy", async (t) => {
+  const { page, button } = await staging(t);
+  let first;
+  let checks = 0;
+  await page.route("**/v1/me", (route) => {
+    if (++checks === 1) { first = route; return; }
+    return route.fulfill({ json: { id: "fixture-user" } });
+  });
+  const requested = page.waitForRequest("**/v1/me");
+  await page.reload();
+  await requested;
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByText("Signed in", { exact: true }).waitFor();
+  assert.ok(await button("Log out").isEnabled(), "replacement session check releases initial busy state");
+  await first.fulfill({ status: 401 }).catch(() => {});
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.equal(await button("Sign in").count(), 0);
+});
+
+test("late session restore cannot revive a logged-out account", async (t) => {
+  const { page, button, replies } = await staging(t, true);
+  await holdResponse(page, "/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => window.__release);
+  replies.push({ status: 204 });
+  await button("Log out").click();
+  await button("Sign in").waitFor();
+  const cancelled = await releaseResponse(page);
+  assert.equal(await button("Log out").count(), 0, "stale restore must not sign back in");
+  assert.equal(await page.locator(".field, aside").count(), 0);
+  assert.equal(cancelled, true, "logout aborts prior session requests");
+});
+
+for (const path of ["/universe.json"]) {
+  test(`session loss cancels ${path} and ignores its late success`, async (t) => {
+    const fixture = await staging(t);
+    const { page, button, replies } = fixture;
+    await holdResponse(page, path);
+    replies.push({ status: 204 });
+    await openLogin(fixture);
+    await button("Sign in").click();
+    await page.waitForFunction(() => window.__release);
+    await page.route("**/v1/me", (route) => route.fulfill({ status: 401 }));
+    const checked = page.waitForResponse("**/v1/me");
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await checked;
+    await page.getByText("Sign in to explore your map.").waitFor();
+    const cancelled = await releaseResponse(page);
+    assert.equal(await button("Log out").count(), 0, "stale auth must not sign back in");
+    assert.equal(await page.locator(".field, aside").count(), 0);
+    assert.equal(cancelled, true, "session loss aborts the previous account request");
+    assert.ok(await button("Sign in").isEnabled());
+  });
+}
+
+test("account identity replacement cancels a pending Universe and ignores its late success", async (t) => {
+  const fixture = await staging(t);
+  const { page, button, replies } = fixture;
+  let releaseNew;
+  let requests = 0;
+  await page.route("**/universe.json", (route) => {
+    if (++requests === 1) return route.fulfill({ json: [{ name: "old-account-only", device: "old-device", track: [[0, 0]] }] });
+    releaseNew = route;
+  });
+  // Hold only the first response so a cancelled response can still finish late.
+  await holdResponse(page, "/universe.json");
+  replies.push({ status: 204 });
+  await openLogin(fixture);
+  await button("Sign in").click();
+  await page.waitForFunction(() => window.__release);
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "third-account" } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.getByText("Sign in to explore your map.").waitFor();
+  const cancelled = await releaseResponse(page);
+  assert.equal(cancelled, true, "identity replacement aborts the old Universe request");
+  assert.equal(await button("old-account-only").count(), 0);
+  assert.equal(await page.locator(".field").count(), 0);
+  assert.ok(releaseNew);
+  await releaseNew.fulfill({ json: [{ name: "new-account-only", device: "new-device", track: [[1, 1]] }] });
+  await button("new-account-only").waitFor();
+  assert.equal(await button("old-account-only").count(), 0);
+});
+
+test("account identity replacement cancels pending passkey registration verification", async (t) => {
+  const { page, button, replies, creationOptions } = await register(t);
+  await holdResponse(page, "/v1/auth/passkey/register/verify");
+  replies.push({ json: { options: creationOptions, challengeId: "replacement" } }, { status: 204 });
+  await button("Add passkey").click();
+  await page.getByLabel("Current password").fill(credentials.password);
+  await button("Continue").click();
+  await page.waitForFunction(() => window.__release);
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => !document.querySelector("dialog[open]"));
+  assert.equal(await releaseResponse(page), true, "old-account verification is aborted");
+  assert.doesNotMatch(await page.innerText("body"), /Passkey added/);
+  assert.ok(await button("Log out").isEnabled());
+});
+
+test("focus return preserves a guest's pending password sign-in", async (t) => {
+  const fixture = await staging(t);
+  const { page, button, replies } = fixture;
+  await holdResponse(page, "/v1/auth/login");
+  replies.push({ status: 204 });
+  await openLogin(fixture);
+  await button("Sign in").click();
+  await page.waitForFunction(() => window.__release);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const cancelled = await releaseResponse(page);
+  await page.locator(".field").waitFor();
+  assert.equal(cancelled, false, "a guest has no previous signed-in session to expire");
+});
+
+test("authenticator focus return preserves a guest's pending passkey sign-in", async (t) => {
+  const { page, button, replies } = await register(t);
+  replies.push(
+    { status: 204 },
+    { json: { options: requestOptions, challengeId: "focus-return" } },
+    { status: 204 },
+  );
+  await button("Log out").click();
+  await button("Sign in").waitFor();
+  await page.route("**/v1/me", (route) => route.fulfill({ status: 401 }));
+  await holdResponse(page, "/v1/auth/passkey/login/verify");
+  await button(passkeyLogin).click();
+  await page.waitForFunction(() => window.__release);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.unroute("**/v1/me");
+  const cancelled = await releaseResponse(page);
+  await page.locator(".field").waitFor();
+  assert.equal(cancelled, false);
+});
+
+test("late passkey verification cannot revive an expired session or success notice", async (t) => {
+  const { page, button, replies, creationOptions } = await register(t);
+  await holdResponse(page, "/v1/auth/passkey/register/verify");
+  replies.push({ json: { options: creationOptions, challengeId: "late" } }, { status: 204 });
+  await button("Add passkey").click();
+  await page.getByLabel("Current password").fill(credentials.password);
+  await button("Continue").click();
+  await page.waitForFunction(() => window.__release);
+  await page.route("**/v1/me", (route) => route.fulfill({ status: 401 }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await button("Sign in").waitFor();
+  const cancelled = await releaseResponse(page);
+  assert.doesNotMatch(await page.innerText("body"), /Signed in|Passkey added/);
+  assert.equal(await page.locator(".field, aside").count(), 0);
+  assert.equal(cancelled, true);
+  assert.ok(await button("Sign in").isEnabled());
+});
+
+for (const [label, payload] of [
+  ["missing track", [{ name: "synthetic-malformed" }]],
+  ["null Mission", [null]],
+  ["invalid device", [{ name: "synthetic", device: {}, track: [] }]],
+  ["short tuple", [{ name: "synthetic", device: "fixture", track: [[0]] }]],
+]) {
+  test(`malformed Universe (${label}) fails closed without rendering or crashing`, async (t) => {
+    const fixture = await staging(t);
+    const { page, button, replies } = fixture;
+    const errors = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.route("**/universe.json", (route) => route.fulfill({ json: payload }));
+    replies.push({ status: 204 });
+    await openLogin(fixture);
+    await button("Sign in").click();
+    await page.getByText("Session unavailable. Reload to try again.").waitFor();
+    assert.equal(await page.locator(".field, aside, polyline").count(), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
 const credentials = { email: "pilot@example.test", password: "fixture-only" };
 async function openLogin({ page, button }) {
   await button("Sign in").click();
@@ -346,7 +657,7 @@ async function register(t) {
   ]);
   assert.ok(credential.response.attestationObject);
   checkClient(credential, "webauthn.create", options.challenge);
-  return fixture;
+  return { ...fixture, creationOptions: options };
 }
 function checkClient(credential, type, challenge) {
   assert.equal(credential.type, "public-key");
@@ -455,6 +766,36 @@ test("rejected registration clears password and preserves session", async (t) =>
   assert.ok(await button("Log out").isEnabled());
   assert.ok(await page.locator(".field").isVisible());
 });
+for (const stage of ["options", "verify"]) {
+  for (const expired of [true, false]) {
+    test(`registration ${stage} 401 rechecks session (${expired ? "expired" : "wrong password or challenge"})`, async (t) => {
+      const { page, button, replies, creationOptions } = await register(t);
+      let checks = 0;
+      await page.route("**/v1/me", (route) => {
+        checks++;
+        return route.fulfill(expired ? { status: 401 } : { json: { id: "fixture-user" } });
+      });
+      if (stage === "verify") replies.push({ json: { options: creationOptions, challengeId: "retry" } });
+      replies.push({ status: 401 });
+      await button("Add passkey").click();
+      await page.getByLabel("Current password").fill(credentials.password);
+      await button("Continue").click();
+      if (expired) {
+        await button("Sign in").waitFor();
+        assert.equal(await page.locator(".field, aside, dialog[open], input[type=password]").count(), 1); // Only the empty sign-in password input remains.
+        assert.equal(await page.locator(".field, aside, dialog[open]").count(), 0);
+      } else {
+        await page.getByRole("alert").waitFor();
+        assert.equal(await page.getByLabel("Current password").inputValue(), "");
+        await button("Cancel").click();
+        assert.ok(await button("Log out").isEnabled());
+        assert.ok(await page.locator(".field").isVisible());
+      }
+      assert.equal(checks, 1, "401 must distinguish a rejected credential from session loss");
+    });
+  }
+}
+
 test("rejected assertion never reloads private demo", async (t) => {
   const { page, button, replies, posts } = await register(t);
   replies.push(

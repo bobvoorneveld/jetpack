@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { ref, nextTick } from "vue";
+import { ref, nextTick, onMounted, onUnmounted } from "vue";
 const emit = defineEmits<{ session: [active: boolean] }>();
 const signedIn = ref(false);
 const busy = ref(false);
 const error = ref("");
+// All work for one account lifetime is cancelled when that session ends.
+let account = new AbortController();
+let accountId: string | undefined;
+let sessionCheck: AbortController | undefined;
+let checkingInitialSession = true;
 function post(
   action: string,
   body: Record<string, unknown>,
@@ -19,26 +24,79 @@ function post(
     body: JSON.stringify(body),
   });
 }
+function clearSession() {
+  account.abort();
+  accountId = undefined;
+  account = new AbortController();
+  sessionCheck?.abort();
+  pending.value?.abort();
+  pending.value = undefined;
+  busy.value = false;
+  checkingInitialSession = false;
+  signedIn.value = false;
+  added.value = false;
+  close();
+  emit("session", false);
+}
 async function restore() {
-  busy.value = true;
+  sessionCheck?.abort();
+  const check = (sessionCheck = new AbortController());
+  const { signal } = check;
+  if (checkingInitialSession) busy.value = true;
   try {
     const response = await fetch("/v1/me", {
+      signal,
       cache: "no-store",
       mode: "same-origin",
       redirect: "error",
     });
-    if (response.status === 401) return;
-    if (response.status !== 200 || !(await response.json()).id)
-      throw new Error();
-    signedIn.value = true;
-    emit("session", true);
+    signal.throwIfAborted();
+    if (response.status === 401) {
+      clearSession();
+      return;
+    }
+    if (response.status !== 200) throw new Error();
+    const data: unknown = await response.json();
+    signal.throwIfAborted();
+    if (!data || typeof data !== "object" || !("id" in data) ||
+        typeof data.id !== "string" || !data.id) throw new Error();
+    if (accountId !== undefined && accountId !== data.id) clearSession();
+    accountId = data.id;
+    error.value = "";
+    if (!signedIn.value) {
+      signedIn.value = true;
+      emit("session", true);
+    }
   } catch {
+    if (signal.aborted) return;
+    clearSession();
     error.value = "Could not check your session.";
   } finally {
-    busy.value = false;
+    if (sessionCheck === check) {
+      sessionCheck = undefined;
+      if (checkingInitialSession) busy.value = false;
+      checkingInitialSession = false;
+    }
   }
 }
-void restore();
+function recheck() {
+  // Authenticator/password-manager focus can return before a guest's login
+  // completes. There is no old signed-in session to invalidate in that case.
+  if (document.visibilityState === "visible" &&
+      (signedIn.value || checkingInitialSession)) void restore();
+}
+onMounted(() => {
+  void restore();
+  window.addEventListener("focus", recheck);
+  document.addEventListener("visibilitychange", recheck);
+});
+onUnmounted(() => {
+  account.abort();
+  sessionCheck?.abort();
+  pending.value?.abort();
+  window.removeEventListener("focus", recheck);
+  document.removeEventListener("visibilitychange", recheck);
+});
 const supportsPasskeys =
   typeof window.PublicKeyCredential?.parseCreationOptionsFromJSON ===
     "function" &&
@@ -56,7 +114,9 @@ async function passkey(action: "register" | "login") {
   error.value = "";
   busy.value = true;
   warning.value = "";
-  const { signal } = (pending.value = new AbortController());
+  const accountSignal = account.signal;
+  const request = (pending.value = new AbortController());
+  const signal = AbortSignal.any([accountSignal, request.signal]);
   try {
     const request = post(
       `passkey/${action}/options`,
@@ -65,8 +125,14 @@ async function passkey(action: "register" | "login") {
     );
     password.value = "";
     const response = await request;
+    signal.throwIfAborted();
+    // Registration also uses 401 for a wrong current password/challenge.
+    // Only /me can tell us whether the existing session has expired.
+    if (register && response.status === 401) await restore();
+    signal.throwIfAborted();
     if (response.status !== 200) throw new Error();
     const { options, challengeId } = await response.json();
+    signal.throwIfAborted();
     if (!challengeId) throw new Error();
     const credential = register
       ? await navigator.credentials.create({
@@ -83,16 +149,19 @@ async function passkey(action: "register" | "login") {
     const result = await post(`passkey/${action}/verify`, {
       credential: credential.toJSON(),
       challengeId,
-    });
+    }, signal);
+    signal.throwIfAborted();
+    if (register && result.status === 401) await restore();
+    signal.throwIfAborted();
     if (result.status !== 204) throw new Error();
     if (register) {
       close();
       added.value = true;
     } else {
-      signedIn.value = true;
-      emit("session", true);
+      await restore();
     }
   } catch {
+    if (accountSignal.aborted) return;
     if (signal.aborted) {
       if (register) close();
       error.value = "Passkey request cancelled.";
@@ -102,22 +171,27 @@ async function passkey(action: "register" | "login") {
       error.value =
         "Could not sign in with a passkey. Try again or use your password.";
   } finally {
-    pending.value = undefined;
-    busy.value = false;
+    if (!accountSignal.aborted) {
+      pending.value = undefined;
+      busy.value = false;
+    }
   }
 }
 async function logout() {
+  const { signal } = account;
   added.value = false;
   busy.value = true;
   error.value = "";
   try {
-    if ((await post("logout", {})).status !== 204) throw new Error();
-    signedIn.value = false;
-    emit("session", false);
+    const response = await post("logout", {}, signal);
+    signal.throwIfAborted();
+    if (response.status !== 204) throw new Error();
+    clearSession();
   } catch {
+    if (signal.aborted) return;
     error.value = "Could not log out. Try again.";
   } finally {
-    busy.value = false;
+    if (!signal.aborted) busy.value = false;
   }
 }
 const dialog = ref<HTMLDialogElement>();
@@ -141,6 +215,7 @@ function close() {
 }
 async function submit() {
   if (busy.value) return;
+  const { signal } = account;
   warning.value = notice.value = "";
   const credentials = { email: email.value, password: password.value };
   busy.value = true;
@@ -157,16 +232,17 @@ async function submit() {
       const response = await post("change-password", {
         ...credentials,
         newPassword: newPassword.value,
-      });
+      }, signal);
+      signal.throwIfAborted();
       if (response.status !== 204) throw new Error();
       clearPasswords();
       notice.value = "Password changed. Sign in again with your new password.";
     } else {
-      const response = await post("login", credentials);
+      const response = await post("login", credentials, signal);
+      signal.throwIfAborted();
       if (response.status === 204) {
-        signedIn.value = true;
-        emit("session", true);
         close();
+        await restore();
         return;
       }
       if (
@@ -174,17 +250,20 @@ async function submit() {
         (await response.json()).mustChangePassword !== true
       )
         throw new Error();
+      signal.throwIfAborted();
       changing.value = true;
     }
     await nextTick();
+    signal.throwIfAborted();
     passwordInput.value?.focus();
   } catch {
+    if (signal.aborted) return;
     warning.value = changing.value
       ? "Could not change your password. Sign in again to retry."
       : "Could not sign in. Check your email and password and try again.";
     clearPasswords();
   } finally {
-    busy.value = false;
+    if (!signal.aborted) busy.value = false;
   }
 }
 </script>
