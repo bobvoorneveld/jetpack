@@ -1,0 +1,105 @@
+# HTTP-context include. PROPOSAL ONLY: render all @TOKENS@ before review/install.
+# Status-only diagnostics: never log URI/query/body/cookie/Authorization/IP.
+# nginx error messages can include a raw request line; disable them for this vhost.
+log_format jetpack_staging_safe '$status $body_bytes_sent $request_time';
+limit_req_zone $binary_remote_addr zone=jetpack_staging_auth:1m rate=5r/s;
+limit_req_zone $binary_remote_addr zone=jetpack_staging_all:1m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=jetpack_staging_connections:1m;
+server {
+    listen @HTTP_LISTEN@;
+    @HTTP_IPV6_LISTEN@
+    server_name @SERVER_NAME@;
+    client_header_timeout 3s;
+    client_body_timeout 3s;
+    send_timeout 10s;
+    keepalive_timeout 15s;
+    client_max_body_size 4k;
+    access_log @ACCESS_LOG@ jetpack_staging_safe;
+    error_log /dev/null;
+    location ^~ /.well-known/acme-challenge/ { root @ACME_ROOT@; }
+    location / { return 301 https://@SERVER_NAME@$request_uri; }
+}
+server {
+    listen @HTTPS_LISTEN@ ssl;
+    @HTTPS_IPV6_LISTEN@
+    server_name @SERVER_NAME@;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate @CERTIFICATE@;
+    ssl_certificate_key @CERTIFICATE_KEY@;
+    root @PUBLIC_ROOT@;
+    limit_req zone=jetpack_staging_all burst=40 nodelay;
+    limit_req_status 429;
+    limit_conn jetpack_staging_connections 8;
+    limit_conn_status 429;
+    client_header_timeout 3s;
+    client_body_timeout 3s;
+    send_timeout 10s;
+    keepalive_timeout 15s;
+    proxy_connect_timeout 1s;
+    proxy_send_timeout 3s;
+    # API verifier has a five-second process deadline; leave response headroom.
+    proxy_read_timeout 10s;
+    proxy_next_upstream off;
+    client_max_body_size 4k;
+    access_log @ACCESS_LOG@ jetpack_staging_safe;
+    error_log /dev/null;
+    etag off;
+    if_modified_since off;
+    expires off;
+    proxy_cache off;
+    proxy_store off;
+    proxy_hide_header Cache-Control;
+    proxy_hide_header Expires;
+    proxy_hide_header ETag;
+    proxy_hide_header Last-Modified;
+    add_header Cache-Control no-store always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Security-Policy "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https://tile.openstreetmap.org; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" always;
+    add_header Last-Modified "" always;
+    proxy_set_header Host $host;
+    proxy_set_header Connection close;
+    proxy_set_header Authorization "";
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    location = /universe.json {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        auth_request /_session;
+        alias @PRIVATE_FIXTURE@;
+        default_type application/json;
+    }
+    location = /_session {
+        internal;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header Authorization "";
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Host $host;
+        proxy_set_header Connection close;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_pass http://@BACKEND@/v1/me;
+    }
+    location = / { try_files /index.html =404; }
+    location = /index.html { }
+    location = /v1/me {
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        client_max_body_size 4k;
+        proxy_pass http://@BACKEND@;
+    }
+    location ~ ^/v1/auth/passkey/(register|login)/verify$ {
+        limit_req zone=jetpack_staging_all burst=40 nodelay;
+        limit_req zone=jetpack_staging_auth burst=10 nodelay;
+        if ($request_method != POST) { return 405; }
+        client_max_body_size 32k;
+        proxy_pass http://@BACKEND@;
+    }
+    location ~ ^/v1/auth/(login|logout|change-password|passkey/(register|login)/options)$ {
+        limit_req zone=jetpack_staging_all burst=40 nodelay;
+        limit_req zone=jetpack_staging_auth burst=10 nodelay;
+        if ($request_method != POST) { return 405; }
+        client_max_body_size 4k;
+        proxy_pass http://@BACKEND@;
+    }
+    location / { return 404; }
+}

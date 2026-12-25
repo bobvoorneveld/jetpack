@@ -1,0 +1,14 @@
+# Synthetic reproduction of the observed live route allowlist, not a deployment file.
+server {
+    listen @HTTPS_LISTEN@ ssl;
+    server_name @SERVER_NAME@;
+    ssl_certificate @CERTIFICATE@;
+    ssl_certificate_key @CERTIFICATE_KEY@;
+    root @PUBLIC_ROOT@;
+    location = / { try_files /index.html =404; }
+    location ~ ^/v1/(me|auth/(login|logout|change-password))$ {
+        client_max_body_size 4k;
+        proxy_pass http://@BACKEND@;
+    }
+    location / { return 404; }
+}

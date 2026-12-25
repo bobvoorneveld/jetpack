@@ -24,6 +24,7 @@ jobs:
       wifi: ${{ steps.scope.outputs.wifi }}
       web: ${{ steps.scope.outputs.web }}
       api: ${{ steps.scope.outputs.api }}
+      gateway: ${{ steps.scope.outputs.gateway }}
       passkey_e2e: ${{ steps.scope.outputs.passkey_e2e }}
     steps:
       - uses: actions/checkout@v4
@@ -48,7 +49,7 @@ jobs:
             base=$(git hash-object -t tree /dev/null)
           fi
           git diff --check "$base" HEAD
-          for item in pairing:docs/pairing gps:firmware/gps wifi:firmware/wifi web:apps/web api:apps/api; do
+          for item in pairing:docs/pairing gps:firmware/gps wifi:firmware/wifi web:apps/web api:apps/api gateway:infra/staging; do
             name=${item%%:*}
             path=${item#*:}
             selected=false
@@ -72,6 +73,31 @@ jobs:
           fi
           printf 'passkey_e2e=%s\n' "$passkey_e2e" >> "$GITHUB_OUTPUT"
           printf -- '- Passkey E2E applicable: `%s` (changed app paths, including deletions, or workflow changes with an app present)\n' "$passkey_e2e" >> "$GITHUB_STEP_SUMMARY"
+
+  gateway:
+    name: Isolated nginx gateway (synthetic backend; not real API acceptance)
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install gateway runtime dependencies on the disposable runner
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nginx openssl
+      - name: Run isolated nginx gateway tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TMPDIR="$RUNNER_TEMP"
+          python3 -B infra/staging/test_gateway.py
 
   pairing:
     name: Pairing reference model (not production)

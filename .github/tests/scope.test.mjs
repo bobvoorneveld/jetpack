@@ -24,9 +24,9 @@ for (const match of condition.matchAll(/needs\.changes\.outputs\.(\w+)/g)) {
   assert.ok(workflow.includes('      ' + match[1] + ': ${{ steps.scope.outputs.' + match[1] + ' }}'),
     `E2E output ${match[1]} must be wired to the scope step`);
 }
-function selected(outputs) {
+function selected(outputs, expression = condition) {
   // Deliberately support only this workflow's simple output comparisons; no eval.
-  return condition.split(' || ').some(term => {
+  return expression.split(' || ').some(term => {
     const match = term.match(/^needs\.changes\.outputs\.(\w+) == 'true'$/);
     assert.ok(match, `Unsupported E2E condition: ${term}`);
     return outputs[match[1]] === 'true';
@@ -59,7 +59,32 @@ test('every workflow run block has valid Bash syntax', () => {
   assert.ok(blocks > 0, 'No run blocks validated');
   console.log(`Validated ${blocks} workflow run blocks with bash -n`);
 });
-const components = ['docs/pairing', 'firmware/gps', 'firmware/wifi', 'apps/web', 'apps/api'];
+test('gateway job requires the selected output and runs the isolated source harness', () => {
+  assert.ok(workflow.includes('      gateway: ${{ steps.scope.outputs.gateway }}'),
+    'Gateway output must be wired to the scope step');
+  const job = workflow.match(/\n  gateway:\n([\s\S]*?)(?=\n  [\w-]+:|$)/)?.[1];
+  assert.ok(job, 'Missing standalone gateway job');
+  assert.match(job, /^    needs: changes$/m);
+  assert.match(job, /^    if: needs\.changes\.outputs\.gateway == 'true'$/m);
+  assert.match(job, /^    runs-on: ubuntu-24\.04$/m);
+  assert.match(job, /uses: actions\/checkout@v4\n        with:\n          persist-credentials: false/);
+  assert.match(job, /uses: actions\/setup-python@v5\n        with:\n          python-version: '3\.12'/);
+  assert.match(job, /sudo apt-get install -y --no-install-recommends nginx openssl/);
+  assert.match(job, /synthetic backend; not real API acceptance/);
+  assert.doesNotMatch(job, /working-directory:|upload-artifact|continue-on-error:|secrets\.|services:|container:/);
+  const script = blockAfter('name: Run isolated nginx gateway tests');
+  assert.equal(script.trimEnd(), 'set -euo pipefail\nexport TMPDIR="$RUNNER_TEMP"\npython3 -B infra/staging/test_gateway.py');
+  const dir = mkdtempSync(join(root, '.gateway-command-fixture-'));
+  try {
+    // Execute the actual job script, not a substitute command: absent source must fail.
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+      cwd: dir, env: { ...process.env, RUNNER_TEMP: dir }, encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0, 'Missing gateway source must never pass');
+    assert.match(result.stderr, /test_gateway\.py.*No such file or directory/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+const components = ['docs/pairing', 'firmware/gps', 'firmware/wifi', 'apps/web', 'apps/api', 'infra/staging'];
 const full = ['docs/readme.md', '.github/workflows/example.yml', ...components.map(p => `${p}/fixture.txt`),
   'apps/api/Package.swift', 'apps/web/integration/passkey.mjs', 'apps/web/package-lock.json'];
 function scenario({ initial = full, change = [], remove = [], event = 'pull_request', expectE2E, expected }) {
@@ -84,6 +109,12 @@ function scenario({ initial = full, change = [], remove = [], event = 'pull_requ
     });
     const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
     for (const [key, value] of Object.entries(expected)) assert.equal(outputs[key], String(value), `${key} selection`);
+    if ('gateway' in expected) {
+      const job = workflow.match(/\n  gateway:\n([\s\S]*?)(?=\n  [\w-]+:|$)/)?.[1];
+      const gatewayCondition = job?.match(/^    if: (.+)$/m)?.[1];
+      assert.ok(gatewayCondition, 'Missing gateway job condition');
+      assert.equal(selected(outputs, gatewayCondition), expected.gateway, 'Gateway job selection');
+    }
     assert.equal(selected(outputs), expectE2E, `E2E selection: ${JSON.stringify(outputs)}`);
     if (expectE2E) {
       const guardStep = e2eJob.slice(e2eJob.indexOf(guardMarker), e2eJob.indexOf('      - uses: actions/setup-node'));
@@ -96,23 +127,42 @@ function scenario({ initial = full, change = [], remove = [], event = 'pull_requ
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+test('gateway modifications select only the isolated gateway component', () => scenario({
+  change: ['infra/staging/fixture.txt'], expectE2E: false,
+  expected: { gateway: true, pairing: false, gps: false, wifi: false, web: false, api: false },
+}));
+for (const event of ['pull_request', 'push', 'workflow_dispatch']) {
+  test(`${event}: gateway-only checkout runs independently of apps`, () => scenario({
+    initial: ['infra/staging/fixture.txt'], change: ['infra/staging/fixture.txt'], event,
+    expectE2E: false, expected: { gateway: true, api: false, web: false },
+  }));
+}
+test('deleting the standalone gateway skips its absent component', () => scenario({
+  remove: ['infra/staging'], expectE2E: false, expected: { gateway: false, api: false, web: false },
+}));
+for (const file of ['gateway.conf.in', 'baseline.conf.in', 'test_gateway.py', 'README.md']) {
+  test(`gateway ${file} changes require the gateway job`, () => scenario({
+    change: [`infra/staging/${file}`], expectE2E: false,
+    expected: { gateway: true, pairing: false, gps: false, wifi: false, api: false, web: false },
+  }));
+}
 for (const [name, path] of [['pairing', 'docs/pairing'], ['gps', 'firmware/gps'], ['wifi', 'firmware/wifi'], ['web', 'apps/web'], ['api', 'apps/api']]) {
   test(`${name} modifications select only that component`, () => scenario({
     change: [`${path}/fixture.txt`], expectE2E: ['api', 'web'].includes(name),
-    expected: Object.fromEntries(['pairing', 'gps', 'wifi', 'web', 'api'].map(key => [key, key === name])),
+    expected: Object.fromEntries(['pairing', 'gps', 'wifi', 'web', 'api', 'gateway'].map(key => [key, key === name])),
   }));
 }
 for (const [name, opts] of [
   ['workflow changes', { change: ['.github/workflows/example.yml'] }],
   ['manual dispatch', { event: 'workflow_dispatch' }],
 ]) test(`${name} select all present components`, () => scenario({ ...opts, expectE2E: true,
-  expected: { pairing: true, gps: true, wifi: true, api: true, web: true } }));
+  expected: { pairing: true, gps: true, wifi: true, api: true, web: true, gateway: true } }));
 test('unrelated documentation skips all unchanged components', () => scenario({ change: ['docs/readme.md'], expectE2E: false,
-  expected: { pairing: false, gps: false, wifi: false, api: false, web: false } }));
+  expected: { pairing: false, gps: false, wifi: false, api: false, web: false, gateway: false } }));
 for (const event of ['pull_request', 'workflow_dispatch']) {
   test(`${event}: workflow-only release that never had apps skips E2E`, () => scenario({
     initial: ['.github/workflows/example.yml'], change: ['.github/workflows/example.yml'], event,
-    expectE2E: false, expected: { api: false, web: false },
+    expectE2E: false, expected: { api: false, web: false, gateway: false },
   }));
 }
 for (const path of ['apps/api', 'apps/web']) {
