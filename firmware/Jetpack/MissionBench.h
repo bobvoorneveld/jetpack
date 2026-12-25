@@ -48,7 +48,7 @@ struct MissionBench {
     if (!std::strcmp(line,"flash")) reportFlash();
     if (!std::strcmp(line,"gps")) mode=live;
     if (!std::strcmp(line,"sim") && (mode==live || mode==ended)) {
-      mode=running; position=points=meters=0; linked=false; last=now-1000;
+      mode=running; previous=position=points=meters=0; linked=false; last=now-1000;
     }
     if (!std::strcmp(line,"pause") && mode==running) {mode=paused; linked=false;}
     if (!std::strcmp(line,"resume") && mode==paused) mode=running;
@@ -70,6 +70,5 @@ struct MissionBench {
       previous=position; linked=true; ++points;
     }
     position+=5;
-    if (position>=600) mode=ended;
   }
 };

@@ -17,5 +17,11 @@ int main() {
   step("gps\n","NO GPS DATA"); assert(!contains(Serial.text,"SIM"));
   step("flash\n","layout=BLOCKED");
   step("invalidoversizedsim\n","NO GPS DATA"); assert(!contains(Serial.text,"SIM"));
-  puts("PASS: simulated route, pause gap, stop and GPS return");
+  step("sim\n","SIM RUN points=1 meters=0");
+  for (int i=0;i<239;++i) step("","SIM RUN");
+  step("","SIM RUN points=241 meters=1200");
+  step("stop\n","SIM END points=241 meters=1200");
+  step("","SIM END points=241 meters=1200");
+  step("sim\n","SIM RUN points=1 meters=0");
+  puts("PASS: continuous ride, pause gap, manual stop, restart and GPS return");
 }
