@@ -117,6 +117,7 @@ struct MissionBench {
     return false;
   }
   void command(uint32_t now) {
+    if (replay::uploadOwner==replay::UploadOwner::ble) return;
     // reset clears both sets of bench visits, not the entire device. The
     // two writes are separate: a failure can leave only the first cleared.
     if (!std::strcmp(line,"reset")) {
@@ -145,6 +146,7 @@ struct MissionBench {
     if (!std::strcmp(line,"stop") && mode!=live) mode=ended;
   }
   void tick(uint32_t now) {
+    replay::uploadTick(now);
     replay::advance(now);
     for (int n=0;n<224 && Serial.available()>0;++n) {
       int c=Serial.read();

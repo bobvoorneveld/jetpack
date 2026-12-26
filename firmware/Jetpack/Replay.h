@@ -29,6 +29,10 @@ inline unsigned count,sparks,sectors,received,expected,crc;
 inline bool loaded,loading,active,dirty;
 inline uint32_t elapsed,last,painted;
 inline unsigned index,seen,large;
+inline bool uploadError;
+enum class UploadOwner : uint8_t { none, ble, usb };
+inline UploadOwner uploadOwner=UploadOwner::none;
+inline uint32_t uploadLast;
 // Freeze the saved Spark prefix before the first sample of every ride.
 inline unsigned knownAtStart;
 enum State {running,paused,ended,failed};
@@ -60,10 +64,14 @@ inline bool store(Progress& p,bool write) {
   return true;
 #endif
 }
+inline void discardUpload();
 inline bool clear() {
   Progress p{};
   if (!store(p,true)) return false;
-  active=loading=false; knownAtStart=seen=large=index=elapsed=0;
+  // Reset visits, but keep a validated route available for another ride.
+  if (loading) discardUpload();
+  active=loading=false; uploadOwner=UploadOwner::none;
+  knownAtStart=seen=large=index=elapsed=0;
   return true;
 }
 inline bool valid() {
@@ -89,6 +97,138 @@ inline bool valid() {
     if ((i==0 || i==sparks)? c.ms!=0 : c.ms<cell(i-1).ms) return false;
   }
   return prev.mm()==10000000;
+}
+
+inline void discardUpload() {
+  loaded=false;
+  loading=false;
+  received=expected=crc=count=sparks=sectors=0;
+  uploadError=false;
+}
+
+inline bool uploadBegin(unsigned pointCount,unsigned sparkCount,unsigned sectorCount,uint32_t checksum,
+                        uint32_t now) {
+  if (loading || uploadOwner==UploadOwner::usb || (active && state!=ended)) return false;
+  if (pointCount<2 || pointCount>2200 || !sparkCount || !sectorCount ||
+      sparkCount>512 || sectorCount>512 || sparkCount+sectorCount>512) return false;
+  active=false;
+  discardUpload();
+  count=pointCount; sparks=sparkCount; sectors=sectorCount; crc=checksum;
+  expected=count*20+(sparks+sectors)*12;
+  loading=true; uploadOwner=UploadOwner::ble; uploadLast=now;
+  return true;
+}
+
+inline bool uploadWrite(unsigned offset,const uint8_t* data,unsigned size,uint32_t now) {
+  if (!loading || !data || !size || size>64 || offset!=received || offset>expected || size>expected-offset)
+    return false;
+  std::memcpy(bytes+offset,data,size);
+  received+=size; uploadLast=now;
+  return true;
+}
+
+inline bool uploadFinish(uint32_t now) {
+  if (!loading || uploadError) {
+    if (loading) {
+      loading=false; uploadOwner=UploadOwner::none; discardUpload(); uploadError=true;
+    }
+    return false;
+  }
+  loading=false; uploadOwner=UploadOwner::none; uploadLast=now;
+  if (received!=expected || !valid()) {
+    discardUpload(); uploadError=true; return false;
+  }
+  loaded=true; state=ended; active=false; elapsed=index=0; uploadError=false; return true;
+}
+
+inline bool uploadAbort() {
+  if (!loading && uploadOwner!=UploadOwner::ble) return false;
+  discardUpload(); uploadOwner=UploadOwner::none; return true;
+}
+
+inline void uploadTick(uint32_t now) {
+  if (loading && uint32_t(now-uploadLast)>=30000) {
+    discardUpload(); uploadOwner=UploadOwner::none; uploadError=true;
+  }
+}
+
+inline const char* uploadQuery(char* out,size_t size,bool mailboxBusy=false) {
+  if (mailboxBusy) std::snprintf(out,size,"WAIT");
+  else if (uploadError) std::snprintf(out,size,"ERR");
+  else std::snprintf(out,size,"OK:%u",received);
+  return out;
+}
+
+inline bool decimal(const char* begin,const char* end,unsigned& value) {
+  if (begin==end) return false;
+  unsigned result=0;
+  for (auto p=begin;p!=end;++p) {
+    if (*p<'0' || *p>'9' || result>(UINT32_MAX-unsigned(*p-'0'))/10) return false;
+    result=result*10+unsigned(*p-'0');
+  }
+  value=result; return true;
+}
+
+inline bool lowerHex(const char* begin,const char* end,uint32_t& value) {
+  if (end-begin!=8) return false;
+  uint32_t result=0;
+  for (auto p=begin;p!=end;++p) {
+    unsigned digit;
+    if (*p>='0' && *p<='9') digit=unsigned(*p-'0');
+    else if (*p>='a' && *p<='f') digit=unsigned(*p-'a')+10;
+    else return false;
+    result=(result<<4)|digit;
+  }
+  value=result; return true;
+}
+
+inline const char* find(const char* begin,const char* end,char wanted) {
+  for (auto p=begin;p!=end;++p) if (*p==wanted) return p;
+  return end;
+}
+
+inline bool uploadCommand(const char* line,size_t length,uint32_t now) {
+  auto reject=[&]() {
+    if (uploadOwner==UploadOwner::usb) return false;
+    if (uploadOwner==UploadOwner::ble) {
+      discardUpload(); uploadOwner=UploadOwner::none;
+    }
+    uploadError=true; return false;
+  };
+  if (!line || !length) return reject();
+  if (length==1 && line[0]=='e') return uploadOwner==UploadOwner::usb ? false : uploadFinish(now);
+  if (length==1 && line[0]=='x') return uploadOwner==UploadOwner::usb ? false : uploadAbort();
+  if (line[0]=='b') {
+    if (uploadOwner==UploadOwner::usb) return false;
+    const char* p=line+2; const char* end=line+length;
+    if (length<3 || line[1]!=':') return reject();
+    const char* a=find(p,end,':'); if (a==end) return reject();
+    const char* b=find(a+1,end,':'); if (b==end) return reject();
+    const char* c=find(b+1,end,':'); if (c==end || find(c+1,end,':')!=end) return reject();
+    unsigned points=0,small=0,big=0; uint32_t checksum=0;
+    bool ok=decimal(p,a,points) && decimal(a+1,b,small) && decimal(b+1,c,big) && lowerHex(c+1,end,checksum);
+    if (!ok || !uploadBegin(points,small,big,checksum,now)) return reject();
+    return true;
+  }
+  if (line[0]=='d') {
+    if (uploadOwner==UploadOwner::usb) return false;
+    if (length<5 || line[1]!=':') return reject();
+    const char* colon=find(line+2,line+length,':');
+    if (colon==line+length || colon==line+2 || colon+1==line+length) return reject();
+    unsigned offset=0;
+    if (!decimal(line+2,colon,offset) || (length-1-(colon-line))%2 || (length-1-(colon-line))/2>64) return reject();
+    uint8_t decoded[64]{}; unsigned countBytes=(length-1-(colon-line))/2;
+    for (unsigned i=0;i<countBytes;++i) {
+      char hi=colon[1+i*2],lo=colon[2+i*2];
+      auto digit=[](char c)->int {return c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1;};
+      int a=digit(hi),b=digit(lo);
+      if (a<0 || b<0) return reject();
+      decoded[i]=uint8_t(a*16+b);
+    }
+    if (!uploadWrite(offset,decoded,countBytes,now)) return reject();
+    return true;
+  }
+  return reject();
 }
 inline void advance(uint32_t now) {
   // Follow elapsed time rather than frame count. A slow display update can
@@ -118,29 +258,37 @@ inline bool command(const char* line,uint32_t now) {
   auto is=[&](const char* s){return !std::strcmp(line,s);};
   if (is("hello")) {Serial.print("JP READY\n"); return true;}
   if (!std::strncmp(line,"load ",5)) {
-    active=loaded=loading=false; received=0;
+    if (loading || uploadOwner!=UploadOwner::none || (active && state!=ended)) return reply(false);
+    unsigned pointCount=0, sparkCount=0, sectorCount=0, checksum=0;
     char extra;
-    if (std::sscanf(line,"load %4u %3u %3u %8x%c",&count,&sparks,&sectors,&crc,&extra)!=4 ||
-        count<2 || count>2200 || !sparks || !sectors || sparks>512 || sectors>512 || sparks+sectors>512) return reply(false);
+    if (std::sscanf(line,"load %4u %3u %3u %8x%c",&pointCount,&sparkCount,&sectorCount,&checksum,&extra)!=4 ||
+        pointCount<2 || pointCount>2200 || !sparkCount || !sectorCount || sparkCount>512 || sectorCount>512 ||
+        sparkCount+sectorCount>512) return reply(false);
+    active=false; loaded=false; received=0; uploadError=false;
+    count=pointCount; sparks=sparkCount; sectors=sectorCount; crc=checksum;
     expected=count*20+(sparks+sectors)*12;
-    loading=true; return reply(true);
+    loading=true; uploadOwner=UploadOwner::usb; uploadLast=now; return reply(true);
   }
   if (*line==':') {
     size_t n=std::strlen(++line);
-    if (!loading || !n || n%2 || n>192 || n/2>expected-received) return reply(false);
+    if (uploadOwner!=UploadOwner::usb || !loading || !n || n%2 || n>192 || n/2>expected-received) return reply(false);
     const char* digits="0123456789abcdef";
     for (unsigned i=0;i<n;i+=2) {
       auto a=std::strchr(digits,line[i]),b=std::strchr(digits,line[i+1]);
-      if (!a || !b) {loading=false; return reply(false);}
+      if (!a || !b) {loading=false; uploadOwner=UploadOwner::none; uploadError=true; return reply(false);}
       bytes[received++]=uint8_t((a-digits)*16+(b-digits));
     }
+    uploadLast=now;
     return reply(true);
   }
   if (is("finish")) {
-    if (!loading) return reply(false);
-    loading=false; loaded=received==expected && valid(); return reply(loaded);
+    if (uploadOwner!=UploadOwner::usb || !loading) return reply(false);
+    loading=false; uploadOwner=UploadOwner::none; uploadLast=now; loaded=received==expected && valid();
+    if (!loaded) uploadError=true;
+    return reply(loaded);
   }
   if (is("ride")) {
+    if (loading || uploadOwner!=UploadOwner::none) return reply(false);
     Progress p{};
     if (!loaded || !store(p,false)) return reply(false);
     if (p.id!=crc) p={};
@@ -148,8 +296,14 @@ inline bool command(const char* line,uint32_t now) {
     knownAtStart=seen=p.small; large=p.big; elapsed=index=0; last=now;
     state=running; active=dirty=true; advance(now); return reply(state!=failed);
   }
-  if (is("gps")) {active=loading=false; reply(true); return false;}
-  if (is("sim")) {active=loading=false; return false;}
+  if (is("gps")) {
+    if (loading || uploadOwner!=UploadOwner::none) return reply(false);
+    active=false; reply(true); return false;
+  }
+  if (is("sim")) {
+    if (loading || uploadOwner!=UploadOwner::none) return reply(false);
+    active=false; return false;
+  }
   if (!active) return false;
   if (is("pause") && state==running) state=paused;
   else if (is("resume") && state==paused) {state=running; last=now;}
@@ -175,7 +329,10 @@ inline Point current(float& speed) {
   return a;
 }
 inline const char* status() {
-  return state==failed?"ERROR":state==ended?"END":state==paused?"PAUSE":point(index+1).gap()?"GAP":"RUN";
+  if (state==failed) return "ERROR";
+  if (state==ended) return "END";
+  if (state==paused) return "PAUSE";
+  return point(index+1).gap()?"GAP":"RUN";
 }
 inline void report() {
   float speed; auto p=current(speed); char text[112];

@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #43 and #44. **v0.5.6 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.5.7 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
@@ -13,6 +13,19 @@ In `sim`, the centred Delta rides a repeating six-leg loop on a fixed synthetic 
 The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. Starting a new simulation clears it. The renderer targets four phases per one-second sample with eased camera turns and transparent range text. It can lag by up to three phases. The nearest edge can still change suddenly. No extra fixes are generated.
 
 `NO SYNC` is literal: no persistent track storage, sync, Wi-Fi setup or hardware acceptance in this sketch.
+
+## Authenticated BLE replay upload
+
+After the existing Security2 `jp-debug` session has returned `status`, the upload wire values are ASCII with no newline. `b:<count>:<sparks>:<sectors>:<crc32>` starts a RAM upload. `d:<decimal byte offset>:<lowercase hex bytes>` writes 1 to 64 bytes at the next offset. `e` validates the complete GPX replay payload and leaves it loaded but stopped. `x` discards it. A request accepted by the main-loop mailbox returns `QUEUED`; an occupied mailbox returns `BUSY`. Poll `?`: it returns `WAIT` while a request is pending or in the loop, then `OK:<decimal cumulative received bytes>` after `b`, `d`, `e` or `x`, or `ERR` after rejection. Counts, offsets, CRC, ordering, payload length and replay contents are bounded and validated. Uploads expire after 30 seconds without activity. An active ride blocks a new upload; a stopped route may be replaced. USB commands and the existing BLE controls remain separate.
+
+The host bridge uses the same upload mailbox and loop as the BLE path. Compile it from `firmware` and pipe newline-framed wire requests into it:
+
+```sh
+clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti tests/ble_bridge.cpp -o /private/tmp/jetpack-ble-bridge
+printf 'b:2:1:1:00000000\n?\n' | /private/tmp/jetpack-ble-bridge
+```
+
+The bridge prints one newline-framed response per input request. Its protocol values are the same no-newline ASCII values used by `jp-debug`.
 
 ## Local playback (same sketch)
 

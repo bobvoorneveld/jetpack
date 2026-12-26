@@ -6,6 +6,7 @@
 #include <esp_heap_caps.h>
 #include "RadioBuffers.h"
 #include "PairQR.h"
+#include "BleMailbox.h"
 #include <esp_event.h>
 #include <esp_netif.h>
 #include <network_provisioning/manager.h>
@@ -19,21 +20,48 @@ namespace debugBLE {
 // One physically requested session per boot. Espressif owns the authenticated
 // transport; only a bounded mailbox crosses from its BLE task to loop().
 inline portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
-inline char pending[7]{},snapshot[320]="WAIT";
+inline char pending[16]{},snapshot[320]="WAIT";
 inline bool contacted=false,active=false,attempted=false,configured=false;
+inline bool cachedLoading=false,cachedUploadSession=false,cachedUploadError=false,cachedUsbSession=false;
+inline bool cachedActive=false,cachedCanBegin=true;
+inline unsigned cachedReceived=0;
 inline uint32_t started;
 inline esp_err_t request(uint32_t,const uint8_t* data,ssize_t n,uint8_t** out,ssize_t* size,void*) {
-  if (!data || n<1 || n>6 || memchr(data,0,n)) return ESP_ERR_INVALID_ARG;
+  if (!data || n<1 || n>=160 || memchr(data,0,n)) return ESP_ERR_INVALID_ARG;
   auto reply=static_cast<char*>(malloc(sizeof snapshot));
   if (!reply) return ESP_ERR_NO_MEM;
   portENTER_CRITICAL(&mux);
   if (n==6 && !memcmp(data,"status",6)) {
     contacted=true;
     strcpy(reply,snapshot);
-  } else if (contacted && !pending[0]) {
-    memcpy(pending,data,n); pending[n]=0;
-    strcpy(reply,"QUEUED");
-  } else strcpy(reply,"BUSY");
+  } else if (n==1 && data[0]=='?') {
+    if (!contacted) strcpy(reply,"BUSY");
+    else if (bleMailbox::pendingSize || bleMailbox::processing) strcpy(reply,"WAIT");
+    else if (bleMailbox::requestError || cachedUploadError) strcpy(reply,"ERR");
+    else snprintf(reply,sizeof snapshot,"OK:%u",cachedReceived);
+  } else if (contacted && ((data[0]=='b') || (data[0]=='d') || (data[0]=='e') || (data[0]=='x'))) {
+    const bool blocked=bleMailbox::pendingSize || bleMailbox::processing || pending[0] ||
+      (data[0]=='b' && (!cachedCanBegin || cachedLoading || cachedUploadSession || cachedUsbSession)) ||
+      (data[0]!='b' && cachedUsbSession) ||
+      (data[0]=='x' && !cachedUploadSession && !cachedLoading);
+    if (blocked) strcpy(reply,"BUSY");
+    else if (!bleMailbox::enqueue(data,size_t(n))) strcpy(reply,"BUSY");
+    else strcpy(reply,"QUEUED");
+  } else if (contacted && !pending[0] && !bleMailbox::pendingSize && !bleMailbox::processing &&
+             !cachedLoading && !cachedUsbSession) {
+    constexpr const char* controls[]={"sim","ride","pause","resume","stop","gps"};
+    bool allowed=false;
+    for (auto control:controls) if (size_t(n)==strlen(control) && !memcmp(data,control,n)) allowed=true;
+    if (!allowed) strcpy(reply,"ERR");
+    else {
+      memcpy(pending,data,n); pending[n]=0;
+      strcpy(reply,"QUEUED");
+    }
+  } else if (contacted) {
+    strcpy(reply,"BUSY");
+  } else {
+    strcpy(reply,"BUSY");
+  }
   portEXIT_CRITICAL(&mux);
   *out=reinterpret_cast<uint8_t*>(reply); *size=strlen(reply);
   return ESP_OK;
@@ -107,6 +135,41 @@ inline bool tick(uint32_t now) {
   if (!active) return false;
   if (uint32_t(now-started)>=900000) {
     active=false; network_prov_mgr_deinit(); return false;
+  }
+  replay::uploadTick(now);
+  portENTER_CRITICAL(&mux);
+  cachedLoading=replay::loading;
+  cachedUploadSession=replay::uploadOwner==replay::UploadOwner::ble;
+  cachedUploadError=replay::uploadError;
+  cachedUsbSession=replay::uploadOwner==replay::UploadOwner::usb;
+  cachedReceived=replay::received;
+  cachedActive=replay::active && replay::state!=replay::ended;
+  cachedCanBegin=!cachedActive && !cachedUsbSession;
+  portEXIT_CRITICAL(&mux);
+  char upload[160]{};
+  bool processUpload=false;
+  portENTER_CRITICAL(&mux);
+  if (bleMailbox::pendingSize) {
+    memcpy(upload,bleMailbox::pending,bleMailbox::pendingSize+1);
+    bleMailbox::pendingSize=0;
+    bleMailbox::processing=true;
+    processUpload=true;
+  }
+  portEXIT_CRITICAL(&mux);
+  if (processUpload) {
+    replay::uploadTick(now);
+    const bool accepted=replay::uploadCommand(upload,strlen(upload),now);
+    portENTER_CRITICAL(&mux);
+    bleMailbox::requestError=!accepted;
+    bleMailbox::processing=false;
+    cachedLoading=replay::loading;
+    cachedUploadSession=replay::uploadOwner==replay::UploadOwner::ble;
+    cachedUploadError=replay::uploadError;
+    cachedUsbSession=replay::uploadOwner==replay::UploadOwner::usb;
+    cachedReceived=replay::received;
+    cachedActive=replay::active && replay::state!=replay::ended;
+    cachedCanBegin=!cachedActive && !cachedUsbSession;
+    portEXIT_CRITICAL(&mux);
   }
   char verb[7];
   portENTER_CRITICAL(&mux);
