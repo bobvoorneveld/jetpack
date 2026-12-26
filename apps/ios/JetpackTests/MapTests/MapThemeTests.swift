@@ -1,7 +1,26 @@
+import Foundation
 import SwiftUI
 import Testing
 
 @testable import Jetpack
+
+@Test(arguments: [1, 2])
+@MainActor func legacyInstrumentPreferenceRendersWorldMap(_ instrument: Int) {
+  let suiteName = "ExploreTests-\(UUID().uuidString)"
+  let defaults = UserDefaults(suiteName: suiteName)!
+  defer { defaults.removePersistentDomain(forName: suiteName) }
+  defaults.set(instrument, forKey: "instrument")
+  defaults.set(LayerMode.sectors.rawValue, forKey: "mapLayers")
+  defaults.set(MapTheme.standard.rawValue, forKey: "mapTheme")
+
+  let recorder = Recorder(
+    file: FileManager.default.temporaryDirectory.appendingPathComponent("ExploreTests-\(UUID())"))
+  let explore = Explore(recorder: recorder, defaults: defaults)
+  let map: WorldMap = explore.mapContent(forLegacyInstrument: instrument)
+
+  #expect(map.layers == .sectors)
+  #expect(map.theme == .standard)
+}
 
 @Test func missionTrailMatchesCyanMockup() {
   #expect(MapTheme.nightFlight.trailColor == Color(red: 58.0 / 255, green: 239.0 / 255, blue: 1))
