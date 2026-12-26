@@ -8,6 +8,7 @@ const error = ref("");
 let account = new AbortController();
 let accountId: string | undefined;
 let sessionCheck: AbortController | undefined;
+let pairingCheck: AbortController | undefined;
 let checkingInitialSession = true;
 function post(
   action: string,
@@ -38,10 +39,19 @@ function clearSession() {
   close();
   emit("session", false);
 }
-async function restore() {
-  sessionCheck?.abort();
-  const check = (sessionCheck = new AbortController());
-  const { signal } = check;
+async function restore(lifetime?: AbortSignal) {
+  // A new session check supersedes pairing verification, never the reverse:
+  // cancelling a lookup must not discard a pending focus/visibility check.
+  pairingCheck?.abort();
+  const check = new AbortController();
+  if (lifetime) pairingCheck = check;
+  else {
+    sessionCheck?.abort();
+    sessionCheck = check;
+  }
+  const signal = lifetime
+    ? AbortSignal.any([lifetime, account.signal, check.signal])
+    : check.signal;
   if (checkingInitialSession) busy.value = true;
   try {
     const response = await fetch("/v1/me", {
@@ -67,11 +77,13 @@ async function restore() {
       signedIn.value = true;
       emit("session", true);
     }
+    return true;
   } catch {
     if (signal.aborted) return;
     clearSession();
     error.value = "Could not check your session.";
   } finally {
+    if (pairingCheck === check) pairingCheck = undefined;
     if (sessionCheck === check) {
       sessionCheck = undefined;
       if (checkingInitialSession) busy.value = false;
@@ -79,6 +91,14 @@ async function restore() {
     }
   }
 }
+// Do not start account-bound work with a cookie replaced in another tab.
+async function verify(lifetime: AbortSignal) {
+  const { signal } = account;
+  if (!signedIn.value || !(await restore(lifetime))) throw Error();
+  signal.throwIfAborted();
+  return signal;
+}
+defineExpose({ verify, invalidate: clearSession });
 function recheck() {
   // Authenticator/password-manager focus can return before a guest's login
   // completes. There is no old signed-in session to invalidate in that case.

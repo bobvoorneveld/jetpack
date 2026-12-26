@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch } from "vue";
 import { type Mission, grid, basemap } from "./grid";
+import Pairing from "./Pairing.vue";
 import Account from "./Account.vue";
 import { parseMissions } from "./missions";
 const background = computed(() => basemap(large.value));
@@ -32,8 +33,6 @@ async function session(enabled: boolean) {
   removed.value = undefined;
   demo.value = [];
   unavailable.value = false;
-  paired.value = false;
-  code.value = "";
   reset();
   large.value = false;
   active.value = true;
@@ -64,24 +63,9 @@ const active = ref(true),
   selected = ref("");
 watch([large, active, authorized], () => missing.value.clear());
 const label = computed(() => (devices.value ? "device" : "name"));
-const paired = ref(false),
-  code = ref(""),
-  step = ref(0),
-  invalid = ref(false);
-const popup = ref<HTMLDialogElement>();
-function startPair() {
-  step.value = 0;
-  code.value = "";
-  invalid.value = false;
-  popup.value?.showModal();
-}
-function check() {
-  invalid.value = code.value !== "483291";
-  if (!invalid.value) step.value = 1;
-}
+const account = ref<InstanceType<typeof Account>>();
 const options = computed(() => [
   ...new Set(demo.value.map((m) => m[label.value])),
-  ...(paired.value && devices.value ? ["Explorer 01"] : []),
 ]);
 const routes = computed(() =>
   active.value
@@ -116,7 +100,7 @@ const map = computed(() => grid(routes.value, large.value));
       <path fill="white" d="M16 1V24L1 30Z" /></svg
     ><strong>JETPACK</strong
     ><small v-if="authorized && active">Synthetic Demo</small>
-    <Account @session="session" />
+    <Account ref="account" @session="session" />
   </header>
   <div v-if="!authorized" class="welcome">
     <strong>JETPACK</strong>
@@ -242,58 +226,7 @@ const map = computed(() => grid(routes.value, large.value));
       >
         Add demo Mission
       </button>
-      <button class="pair" v-if="devices && !paired" @click="startPair">
-        Pair device
-      </button>
-      <dialog ref="popup" aria-labelledby="pairTitle">
-        <small>JETPACK / LOCAL SIMULATION</small>
-        <h2 id="pairTitle">
-          {{
-            ["Enter pairing code", "Check your Jetpack", "Demo device paired"][
-              step
-            ]
-          }}
-        </h2>
-        <template v-if="step === 0"
-          ><p>
-            Choose Pair on your Jetpack. For this walkthrough use the sample
-            display below.
-          </p>
-          <div class="watch"><small>PAIR</small>483 291</div>
-          <form @submit.prevent="check">
-            <input
-              aria-label="Demo pairing code"
-              v-model="code"
-              inputmode="numeric"
-              placeholder="6 digits"
-              maxlength="6"
-              autocomplete="off"
-            />
-            <p role="alert" v-if="invalid">Code not recognized. Try 483291.</p>
-            <button class="pair">Check code</button>
-          </form></template
-        >
-        <template v-else-if="step === 1"
-          ><p>Explorer 01 · Jetpack Lite</p>
-          <p>Confirm only if both screens show 483 291.</p>
-          <button
-            class="pair"
-            @click="
-              paired = true;
-              step = 2;
-            "
-          >
-            Confirm pairing
-          </button></template
-        >
-        <p v-else>
-          Explorer 01 now appears under Devices. No physical device was
-          connected. Reload to reset.
-        </p>
-        <button @click="popup?.close()">
-          {{ step === 2 ? "Close" : "Cancel" }}
-        </button>
-      </dialog>
+      <Pairing v-if="devices && account" :verify="account.verify" :invalidate="account.invalidate" />
       <button class="row" :aria-pressed="!selected" @click="selected = ''">
         All {{ devices ? "devices" : "Missions" }}
       </button>
@@ -342,8 +275,6 @@ const map = computed(() => grid(routes.value, large.value));
       <button
         @click="
           active = false;
-          paired = false;
-          code = '';
           reset();
           large = false;
         "
