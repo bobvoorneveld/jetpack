@@ -15,6 +15,8 @@ struct Fix {
 
 class Parser {
 public:
+    static bool validFrame(std::string_view line) { return checkedFrame(line); }
+
     bool feed(std::string_view line, std::uint32_t now) {
         if (!checkedFrame(line)) return false;
         Fields fields{};
