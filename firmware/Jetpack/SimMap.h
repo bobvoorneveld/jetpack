@@ -1,6 +1,7 @@
 #pragma once
 #include <cmath>
 #include <cstdint>
+#include "Delta.h"
 
 // Synthetic fixture only: six 40 m legs. No pre-filled cells.
 namespace simmap {
@@ -47,7 +48,7 @@ struct Scene {
 
 // Render once into an indexed map, then sample it into rotated RGB565 strips.
 template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan,uint64_t trail,
-                                  const uint8_t* labels) {
+                                  const uint8_t* labels,bool flying) {
   constexpr uint16_t palette[]={0x21EA,0x136D,0x0884,0x07FF};
   static uint16_t strip[240*6];
   constexpr int pitch=44;
@@ -105,8 +106,7 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
         int bit=(y+80)*120+x+60;
         if (labels[bit/8] & (128>>(bit%8))) p=y<0 ? cyan : 0xFFFF;
       }
-      if (y>=-15 && y<=11 && 2*std::abs(x)<=y+15 && y<=5+std::abs(x)/2)
-        p=x<0 ? 0xFFFF : cyan;
+      p=delta::paint(x,y,flying,p);
     }
     panel.drawRGBBitmap(0,top,strip,240,6);
   }

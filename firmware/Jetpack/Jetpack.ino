@@ -62,11 +62,11 @@ void showStatus(uint32_t now) {
       mask.setTextSize(1);
       mask.setCursor(39,152);
       mask.print("NO SYNC");
-      simmap::draw(screenTFT,scene,iceColor,bench.trail,mask.getBuffer());
+      simmap::draw(screenTFT,scene,iceColor,bench.trail,mask.getBuffer(),bench.mode==MissionBench::running);
       return;
     }
 #endif
-    simmap::draw(screenTFT,scene,iceColor,bench.trail,nullptr);
+    simmap::draw(screenTFT,scene,iceColor,bench.trail,nullptr,bench.mode==MissionBench::running);
     screenTFT.setTextColor(iceColor);
     screenTFT.setTextSize(2);
     screenTFT.setCursor(120-6*int(std::strlen(bench.status())),44);
@@ -106,7 +106,7 @@ void showStatus(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.5.4 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.5.5 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   reportFlash();
 #ifdef ARDUINO
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
@@ -131,7 +131,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.5.4");
+  screenTFT.print("v0.5.5");
 }
 
 // Animate only the perimeter, without clearing the logo.

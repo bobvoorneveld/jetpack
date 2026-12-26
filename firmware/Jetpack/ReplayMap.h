@@ -147,6 +147,8 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   if (!dirty && (state!=running || uint32_t(now-painted)<250)) return;
   dirty=false; painted=now;
   float speed; Point p=current(speed); Edge edge(p);
+  // Match the iOS movement threshold. current() returns km/h, zero in gaps or at rest.
+  const bool flying=speed>=.6f*3.6f;
   raster(p);
   float angle=course(),cs=cosf(angle),sn=sinf(angle);
   Compass compass(angle);
@@ -195,7 +197,7 @@ template<class Display> void draw(Display& panel,uint32_t now) {
       if (r>=106*106) pixel=compass.ink(x,y,pixel);
       float along=x*dx+y*dy;
       if (along>=93 && 2*fabsf(y*dx-x*dy)<=105-along) pixel=0x07ff;
-      if (r<=36) pixel=r<=16?0xffff:0x07ff;
+      pixel=delta::paint(x,y,flying,pixel);
       int bit=(top-32)*240+i;
       if (bits && bit>=0 && bit<240*168 && (bits[bit/8] & (0x80>>(bit%8)))) pixel=0xffff;
     }

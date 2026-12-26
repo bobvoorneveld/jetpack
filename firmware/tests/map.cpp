@@ -31,7 +31,8 @@ int main() {
   }
   assert(changedDirection);
   for (int i=0;i<6;++i) tick();
-  assert(Panel::frame[140][120]==0x07FF && "missing trail behind rider");
+  assert(Panel::frame[145][120]==0x07FF && "missing trail behind rider");
+  assert(Panel::frame[136][120]==0xfd00);
   auto last=Panel::strips;
   clockNow+=250; loop();
   assert(Panel::strips>last && "missing intermediate map frame");
@@ -44,6 +45,7 @@ int main() {
   tick("sim\n");
   assert(!std::memcmp(start,Panel::frame,sizeof start));
   tick("pause\n"); auto frozen=Panel::strips; tick(); assert(frozen==Panel::strips);
+  assert(Panel::frame[136][120]!=0xfd00);
   tick("resume\n"); assert(Panel::strips>frozen);
   screenTFT.text.clear(); tick("gps\n");
   assert(screenTFT.text.at(0)=="JETPACK" && screenTFT.text.at(2)=="NO GPS DATA");
@@ -52,7 +54,7 @@ int main() {
   mask[sizeof mask-1]=1;
   for (int i=0;i<192;++i) {
     simmap::Scene scene((i/4)*5,(i%4)*1.25f,bench.visits);
-    simmap::draw(screenTFT,scene,iceColor,(1ULL<<48)-1,mask);
+    simmap::draw(screenTFT,scene,iceColor,(1ULL<<48)-1,mask,true);
     assert(Panel::frame[163][60]==0xFFFF && Panel::frame[199][179]==0xFFFF);
     assert(Panel::frame[163][61]!=0xFFFF && Panel::frame[163][61]!=0x0002);
   }

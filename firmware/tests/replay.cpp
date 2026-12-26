@@ -15,6 +15,12 @@ static void checkCourse() {
     replay::state=i+1==replay::count?replay::ended:replay::running;
     replay::dirty=true;
     replay::draw(screenTFT,ms);
+    // Sample inside each wing, not on the antialiased diagonal.
+    assert(Panel::frame[124][112]==0x47da && Panel::frame[124][128]==0xffff);
+    assert(Panel::frame[120][120]==0x0907);
+    bool flying=i==0 || i==1 || i==4;
+    assert((Panel::frame[130][120]==0xffe0)==flying);
+    assert((Panel::frame[136][120]==0xfd00)==flying);
     if (ms==0) {
       // Eastbound: the straight boundary sits 38 pixels above the rider.
       for (int row=81;row<=83;++row) assert(Panel::frame[row][120]==0x21ea);
@@ -36,7 +42,7 @@ static void checkCourse() {
     if (ms==1000) {
       // The diagonal frame should contain blended grid edges away from labels.
       bool blended=false;
-      for (int row=80;row<110;++row) for (int col=70;col<170;++col) {
+      for (int row=80;row<98;++row) for (int col=70;col<170;++col) {
         auto p=Panel::frame[row][col];
         if (p>0x0884 && p<0x21ea) blended=true;
       }
@@ -84,8 +90,9 @@ int main(int argc,char**) {
   assert(screenTFT.text.size()==prints);
   assert(contains(Serial.text,"meters=80"));
   // The fixture travels east. Its trail should extend down, not left.
-  assert(Panel::frame[132][120]==0x07ff && Panel::frame[120][108]!=0x07ff);
+  assert(Panel::frame[145][120]==0x07ff && Panel::frame[120][95]!=0x07ff);
   Serial.input="pause\n"; loop(); clockNow+=5000; loop();
+  assert(Panel::frame[130][120]==0x07ff);
   assert(contains(Serial.text,"PAUSE meters=80"));
   Serial.input="resume\n"; loop(); clockNow+=2000000; loop();
   assert(contains(Serial.text,"END meters=10000"));

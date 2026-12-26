@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #43 and #44. **v0.5.4 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.5.5 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
@@ -16,7 +16,7 @@ The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. 
 
 On macOS close Serial Monitor, run `Play.command` with Python 3.9+, select a timestamped GPX and confirm the trusted Jetpack port. USB is not authenticated or encrypted. The local sender transfers only the first 10 km of horizontal distance, using relative grid coordinates and elapsed times. The shape is still sensitive. Never publish tracks or payloads. Use generated synthetic tracks for tests.
 
-`ride` starts automatically after transfer and replays from RAM at original timing. Travel points up. The map, trail and rim arrow turn together under upright labels and a fixed white centre dot. Stops hold the last usable course, initially north. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
+`ride` starts automatically after transfer and replays from RAM at original timing. Travel points up. The map, trail and rim arrow turn together under upright labels and the white and mint Delta. Its orange and yellow flame appears from 0.6 m/s during playback or while `sim` runs. Stops hold the last usable course, initially north. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
 
 The map continues behind the upright Dutch compass marks (red N, white O/Z/W). Three dots per quadrant mark 22.5-degree steps, with a larger diagonal dot. They follow the replay course, not the physical orientation of the device. The cyan arrow stays inside the compass. Bilinear sampling softens the rotating grid and trail while keeping labels sharp.
 
