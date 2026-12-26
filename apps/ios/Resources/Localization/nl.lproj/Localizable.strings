@@ -39,7 +39,6 @@
 "Display code" = "Schermcode";
 "Connection failed. Check Bluetooth and the display code." = "Verbinding mislukt. Controleer Bluetooth en de schermcode.";
 "Start simulation" = "Start simulatie";
-"Replay USB route" = "Speel USB-route af";
 "GPS screen" = "Gps-scherm";
 "Wi-Fi · 2.4 GHz" = "Wifi · 2,4 GHz";
 "Network name" = "Netwerknaam";
@@ -52,3 +51,14 @@
 "Delete everything" = "Alles wissen";
 "All local tracks, Sparks and Sectors will be permanently deleted. This cannot be undone." = "Alle lokale ritten, Sparks en Sectors worden definitief verwijderd. Dit kun je niet ongedaan maken.";
 "Recording paused in the background. Tap Resume." = "Opname onderbroken op de achtergrond. Tik op Hervat.";
+"GPX replay" = "GPX afspelen";
+"Choose GPX file" = "Kies een GPX-bestand";
+"The first 10 km loads over Bluetooth. Wi-Fi is not used." = "De eerste 10 km worden via Bluetooth geladen. Wifi wordt niet gebruikt.";
+"Cancel replay" = "GPX afspelen annuleren";
+"Could not open that GPX file." = "Dit GPX-bestand kan niet worden geopend.";
+"Could not load that GPX file." = "Dit GPX-bestand kan niet worden geladen.";
+"Replay failed. Jetpack rejected the transfer." = "GPX afspelen mislukt. Jetpack heeft de overdracht geweigerd.";
+"Replay timed out. Check the Bluetooth connection." = "Time-out bij GPX afspelen. Controleer de Bluetooth-verbinding.";
+"Replay cancelled." = "GPX afspelen geannuleerd.";
+"Replay loaded over Bluetooth." = "GPX via Bluetooth geladen.";
+"Play loaded route" = "Geladen route afspelen";

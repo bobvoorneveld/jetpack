@@ -39,6 +39,8 @@
 		E759964675F9214AE036E328 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7B8FCD66E1AD564563495C32 /* Foundation.framework */; };
 		EB79F5FFBFB867B3B60EDC26 /* RoundDisplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1F91CBCA36AF2213681CDF7 /* RoundDisplay.swift */; };
 		ED4444A053AE394121F608E1 /* MapThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7202B77ACDBA0AA1A0D8D456 /* MapThemeTests.swift */; };
+		F00000000000000000000001 /* GPXReplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* GPXReplay.swift */; };
+		F00000000000000000000003 /* GPXReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000004 /* GPXReplayTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -88,6 +90,8 @@
 		E2E4F8148AF0790E7A0E5A00 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F1F91CBCA36AF2213681CDF7 /* RoundDisplay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RoundDisplay.swift; sourceTree = "<group>"; };
 		FB4AA436BF4EEFCCE56FA059 /* WiFiFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiFlow.swift; sourceTree = "<group>"; };
+		F00000000000000000000002 /* GPXReplay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GPXReplay.swift; sourceTree = "<group>"; };
+		F00000000000000000000004 /* GPXReplayTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GPXReplayTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -127,6 +131,7 @@
 				C48DDD448A2C144070E42798 /* RecordingTests */,
 				6AE7D16701AC1FE54D466766 /* LocationTests */,
 				E86BF6FA5058256B2DEB7A00 /* MapTests */,
+				F00000000000000000000006 /* ReplayTests */,
 			);
 			name = JetpackTests;
 			path = JetpackTests;
@@ -200,6 +205,7 @@
 				CF4E499D2CC989E0155FA956 /* JetGrid */,
 				47DDB2BBCEBB8EF47E3C7ED5 /* Location */,
 				91C82176B835A8A5D04FC7EB /* Persistence */,
+				F00000000000000000000005 /* Replay */,
 			);
 			name = Core;
 			path = Core;
@@ -320,6 +326,24 @@
 			path = MapTests;
 			sourceTree = "<group>";
 		};
+		F00000000000000000000005 /* Replay */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000002 /* GPXReplay.swift */,
+			);
+			name = Replay;
+			path = Replay;
+			sourceTree = "<group>";
+		};
+		F00000000000000000000006 /* ReplayTests */ = {
+			isa = PBXGroup;
+			children = (
+				F00000000000000000000004 /* GPXReplayTests.swift */,
+			);
+			name = ReplayTests;
+			path = ReplayTests;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -422,6 +446,7 @@
 				6084426E5E9B3646D43B0518 /* CompassTests.swift in Sources */,
 				C2B402D13D41A18DC732CADE /* OLEDTests.swift in Sources */,
 				E6D54D8298A352E17F4A9208 /* WiFiTests.swift in Sources */,
+				F00000000000000000000003 /* GPXReplayTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -446,6 +471,7 @@
 				6E4D6AA352E842823B7B9D03 /* InstrumentView.swift in Sources */,
 				DB4FBB7A184C4F1C7D784EFD /* WiFiSetup.swift in Sources */,
 				95CC92566DE64E14DC660DDE /* WiFiFlow.swift in Sources */,
+				F00000000000000000000001 /* GPXReplay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -524,7 +550,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 14;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
@@ -544,7 +570,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 10;
+				CURRENT_PROJECT_VERSION = 14;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your location and records active Missions in the background until you pause or stop.";
