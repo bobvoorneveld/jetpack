@@ -53,6 +53,12 @@ int main(int argc,char**) {
     }
   };
   checkLabels();
+  auto has=[](uint16_t color) {
+    for (auto& row:Panel::frame) for (auto pixel:row) if (pixel==color) return true;
+    return false;
+  };
+  constexpr uint16_t fresh=0x046e,known=0x2a2c,again=0x6a52;
+  assert(has(fresh) && !has(known) && !has(again));
   auto prints=screenTFT.text.size();
   clockNow+=10000; loop();
   checkLabels();
@@ -64,7 +70,11 @@ int main(int argc,char**) {
   assert(contains(Serial.text,"PAUSE meters=80"));
   Serial.input="resume\n"; loop(); clockNow+=2000000; loop();
   assert(contains(Serial.text,"END meters=10000"));
+  assert(has(fresh) && !has(again));
+  Serial.input="ride\n"; loop();
+  assert(has(again) && has(known) && !has(fresh));
   Serial.input="reset\nride\n"; loop(); clockNow+=1000; loop();
+  assert(has(fresh) && !has(known) && !has(again));
   assert(contains(Serial.text,"sparks=1 sectors=1"));
   puts("PASS: replay 10 km, pause, end, reset");
 }

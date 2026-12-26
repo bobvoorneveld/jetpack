@@ -10,12 +10,17 @@ namespace replay {
 // coordinates (q + r/2, r*h): each row shifts half a cell to the right.
 // Subtract the rider position before scaling by pitch (pixels per spacing).
 constexpr float h=.8660254f, pitch=76;
-inline bool visited(int q,int r) {
+enum class SparkInk : uint8_t { known=1, unseen=2, revisited=4, fresh=5 };
+inline SparkInk sparkInk(int q,int r) {
   for (unsigned i=0;i<seen;++i) {
     auto c=cell(i);
-    if (c.q==q && c.r==r) return true;
+    if (c.q!=q || c.r!=r) continue;
+    // First touches are unique and time-ordered. A discovery stays green
+    // even if the same ride crosses it again. Only older cells turn purple.
+    if (i>=knownAtStart) return SparkInk::fresh;
+    return c.ms<=elapsed ? SparkInk::revisited : SparkInk::known;
   }
-  return false;
+  return SparkInk::unseen;
 }
 struct Edge {
   // Only sides facing an unvisited Spark are frontier. Find the closest
@@ -28,7 +33,7 @@ struct Edge {
       float u=c.q+.5f*c.r-p.x,v=c.r*h-p.y;
       if (u*u+v*v>(d+1)*(d+1)) continue;
       for (auto n:simmap::neighbors) {
-        if (visited(c.q+n.q,c.r+n.r)) continue;
+        if (sparkInk(c.q+n.q,c.r+n.r)!=SparkInk::unseen) continue;
         float nx=n.q+.5f*n.r,ny=n.r*h;
         // The side midpoint lies halfway toward the neighbor. Slide along
         // the perpendicular (-ny,nx), stopping at either corner if needed.
@@ -49,7 +54,7 @@ inline void raster(Point p) {
     int col=lroundf(p.x-.5f*r);
     for (int q=col-3;q<=col+3;++q) {
       int cx=120+lroundf(pitch*(q+.5f*r-p.x)), cy=120+lroundf(pitch*(r*h-p.y));
-      int fill=visited(q,r)?1:2;
+      auto fill=static_cast<uint8_t>(sparkInk(q,r));
       for (int dy=-44;dy<=44;++dy) {
         if (cy+dy<0 || cy+dy>=240) continue;
         int half=int(fminf(pitch/2,pitch-2*h*abs(dy)))-1;
@@ -152,7 +157,8 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   };
   const auto* bits=mask.getBuffer();
   if (bits) { mask.fillScreen(0); mask.setTextWrap(false); labels(mask,true); }
-  constexpr uint16_t colors[]={0x21EA,0x136D,0x0884,0x07FF};
+  // Grid, known, unseen, trail, revisited, newly discovered (RGB565).
+  constexpr uint16_t colors[]={0x21EA,0x2A2C,0x0884,0x07FF,0x6A52,0x046E};
   static uint16_t strip[1440];
   // Expand palette indices to display colors six rows at a time so we do
   // not need a second full-screen buffer for the rim, arrow and marker.

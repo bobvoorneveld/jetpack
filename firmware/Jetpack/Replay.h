@@ -29,6 +29,8 @@ inline unsigned count,sparks,sectors,received,expected,crc;
 inline bool loaded,loading,active,dirty;
 inline uint32_t elapsed,last,painted;
 inline unsigned index,seen,large;
+// Freeze the saved Spark prefix before the first sample of every ride.
+inline unsigned knownAtStart;
 enum State {running,paused,ended,failed};
 inline State state;
 inline Point point(unsigned i) {Point p; std::memcpy(&p,bytes+i*20,20); return p;}
@@ -61,7 +63,7 @@ inline bool store(Progress& p,bool write) {
 inline bool clear() {
   Progress p{};
   if (!store(p,true)) return false;
-  active=loading=false; seen=large=index=elapsed=0;
+  active=loading=false; knownAtStart=seen=large=index=elapsed=0;
   return true;
 }
 inline bool valid() {
@@ -143,7 +145,7 @@ inline bool command(const char* line,uint32_t now) {
     if (!loaded || !store(p,false)) return reply(false);
     if (p.id!=crc) p={};
     if (p.small>sparks || p.big>sectors) return reply(false);
-    seen=p.small; large=p.big; elapsed=index=0; last=now;
+    knownAtStart=seen=p.small; large=p.big; elapsed=index=0; last=now;
     state=running; active=dirty=true; advance(now); return reply(state!=failed);
   }
   if (is("gps")) {active=loading=false; reply(true); return false;}
