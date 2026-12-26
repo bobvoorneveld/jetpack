@@ -1,0 +1,15 @@
+/* English keys in SwiftUI are the default display strings. */
+"Start over…" = "Start over…";
+"Reset your world?" = "Reset your world?";
+"Delete everything" = "Delete everything";
+"GPX replay" = "GPX replay";
+"Choose GPX file" = "Choose GPX file";
+"The first 10 km loads over Bluetooth. Wi-Fi is not used." = "The first 10 km loads over Bluetooth. Wi-Fi is not used.";
+"Cancel replay" = "Cancel replay";
+"Could not open that GPX file." = "Could not open that GPX file.";
+"Could not load that GPX file." = "Could not load that GPX file.";
+"Replay failed. Jetpack rejected the transfer." = "Replay failed. Jetpack rejected the transfer.";
+"Replay timed out. Check the Bluetooth connection." = "Replay timed out. Check the Bluetooth connection.";
+"Replay cancelled." = "Replay cancelled.";
+"Replay loaded over Bluetooth." = "Replay loaded over Bluetooth.";
+"Play loaded route" = "Play loaded route";
