@@ -48,14 +48,8 @@ test("inspect the synthetic universe and change layers", async (t) => {
   await click("Pair device");
   await page.fill("aside input", "111111");
   await click("Check code");
-  assert.match(await page.innerText("body"), /Code not recognized/);
-  await page.fill("aside input", "483291");
-  await click("Check code");
-  await click("Confirm pairing");
-  assert.match(await page.innerText("body"), /Demo device paired/);
-  await click("Close");
-  await click("Explorer 01");
-  assert.equal(await count(), 0);
+  assert.match(await page.innerText("body"), /Enter exactly eight digits/);
+  await click("Cancel");
   await click("iPhone");
   assert.equal(await page.locator("polyline").count(), 1);
   assert.ok(
@@ -181,7 +175,7 @@ test("restore a staging session without replacing the synthetic demo", async (t)
 });
 for (const event of ["focus", "visibilitychange"]) {
   test(`expired session on ${event} clears private state and account controls`, async (t) => {
-    const { page, button } = await staging(t, true);
+    const { page, button, replies } = await staging(t, true);
     await button("Canal loop").click();
     await button("Remove Mission").click();
     await button("Remove from demo").click();
@@ -199,17 +193,14 @@ for (const event of ["focus", "visibilitychange"]) {
 
 for (const event of ["focus", "visibilitychange"]) {
   test(`account identity replacement on ${event} clears private state before loading the new account`, async (t) => {
-    const { page, button } = await staging(t, true);
+    const { page, button, replies } = await staging(t, true);
     await button("Canal loop").click();
     await button("Remove Mission").click();
     await button("Remove from demo").click();
     await button("Sectors").click();
     await button("Devices").click();
-    await button("Pair device").click();
-    await page.fill("aside input", "483291");
-    await button("Check code").click();
-    await button("Confirm pairing").click();
-    await button("Close").click();
+    await lookup({ page, button, replies }, invitation());
+    await button("Cancel").click();
     await button("Add passkey").click();
     await page.getByLabel("Current password").fill(credentials.password);
     let universe;
@@ -264,11 +255,8 @@ test("explicit logout clears Mission edits, pairing and filters before signing b
   await button("Remove Mission").click();
   await button("Remove from demo").click();
   await button("Devices").click();
-  await button("Pair device").click();
-  await page.fill("aside input", "483291");
-  await button("Check code").click();
-  await button("Confirm pairing").click();
-  await button("Close").click();
+  await lookup({ page, button, replies }, invitation());
+  await button("Cancel").click();
   await button("Sectors").click();
   replies.push({ status: 204 }, { status: 204 });
   await button("Log out").click();
@@ -815,4 +803,264 @@ test("rejected assertion never reloads private demo", async (t) => {
   assert.ok(await button("Sign in").isEnabled());
   assert.equal(await page.locator(".field").count(), 0);
   assert.ok(!requests.some((url) => /universe.json|openstreetmap/.test(url)));
+});
+
+const id = Buffer.alloc(16, 1).toString("base64");
+const fingerprint = Buffer.alloc(32, 2).toString("base64");
+const code = "00123456";
+const comparison = "009876";
+function invitation(seconds = 240) {
+  return {
+    id,
+    fingerprint,
+    name: "Explorer 01",
+    model: "Jetpack Lite",
+    expiresAt: Math.floor(Date.now() / 1000) + seconds,
+  };
+}
+async function lookup({ page, button, replies }, data) {
+  replies.push({ json: data });
+  await button("Pair device").click();
+  await page.fill("aside input", code);
+  await button("Check code").click();
+  assert.equal(
+    await page.locator("aside input").count(),
+    0,
+    "valid eight-digit lookup must leave code entry",
+  );
+  await page.getByText(data.name, { exact: true }).waitFor();
+}
+
+test("P4 requires explicit approval, physical confirmation and a matching enrollment receipt", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button, posts, replies } = fixture;
+  await button("Devices").click();
+  const data = invitation();
+  const { expiresAt } = data;
+  await page.clock.install();
+  await lookup(fixture, data);
+  const dialog = page.locator("aside dialog[open]");
+  assert.match(await dialog.innerText(), /Jetpack Lite/);
+  assert.ok((await dialog.innerText()).includes(fingerprint));
+  assert.equal(posts.length, 1);
+  const approved = { state: "approved", comparison, expiresAt };
+  replies.push(
+    { json: approved },
+    { json: approved },
+    { json: { state: "confirmed", expiresAt } },
+    { status: 201, json: { deviceId: "fixture-device", fingerprint } },
+  );
+  await button("Approve device").click();
+  await page.getByText(comparison, { exact: true }).waitFor();
+  assert.match(await dialog.innerText(), /physical button/i);
+  assert.equal(posts.length, 2);
+  const firstPoll = page.waitForResponse("**/v1/pairings/status");
+  await page.clock.fastForward(5000);
+  await firstPoll;
+  await page.getByText("Still waiting for physical confirmation.").waitFor();
+  assert.equal(await button("Finish pairing").count(), 0);
+  await page.clock.fastForward(5000);
+  await button("Finish pairing").click();
+  await page.getByText("Device paired", { exact: true }).waitFor();
+  assert.deepEqual(
+    posts,
+    [
+      ["pairings/lookup", { code }],
+      ["pairings/approve", { id, fingerprint }],
+      ["pairings/status", { id }],
+      ["pairings/status", { id }],
+      ["devices/pair", { id }],
+    ].map(([path, body]) => [
+      "POST",
+      `/v1/${path}`,
+      "1",
+      "application/json",
+      body,
+    ]),
+  );
+  await button("Close").click();
+  assert.equal(await button(data.name).count(), 0);
+});
+
+async function waiting(t) {
+  const fixture = await staging(t, true);
+  const { page, button, replies } = fixture;
+  await button("Devices").click();
+  await page.clock.install();
+  const data = invitation();
+  await lookup(fixture, data);
+  replies.push({
+    json: { state: "approved", comparison, expiresAt: data.expiresAt },
+  });
+  await button("Approve device").click();
+  await page.getByText(comparison, { exact: true }).waitFor();
+  return { ...fixture, expiresAt: data.expiresAt };
+}
+
+test("P4 reports authoritative expiry even before the local clock catches up", async (t) => {
+  const { page, replies, expiresAt } = await waiting(t);
+  replies.push({ json: { state: "expired", expiresAt } });
+  await page.clock.fastForward(5000);
+  const alert = page.locator("aside [role=alert]");
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /timed out/);
+  assert.doesNotMatch(await page.innerText("aside"), /009876|Explorer 01/);
+});
+
+test("P4 rejects malformed, duplicate, foreign or expired lookup fields", async (t) => {
+  const { page, button, replies, posts } = await staging(t, true);
+  await button("Devices").click();
+  const data = invitation();
+  for (const reply of [
+    { json: { ...data, id: fingerprint } },
+    { json: { ...data, fingerprint: fingerprint.slice(0, -1) } },
+    { json: { ...data, ownerId: "foreign" } },
+    { json: invitation(-1) },
+    { json: invitation(600) },
+    {
+      contentType: "application/json",
+      body: `{"\\u0069d":"other",${JSON.stringify(data).slice(1)}`,
+    },
+    { status: 404 },
+    { status: 429 },
+    { status: 503 },
+  ]) {
+    replies.push(reply);
+    await button("Pair device").click();
+    await page.fill("aside input", code);
+    await button("Check code").click();
+    await page.locator("aside [role=alert]").waitFor();
+    assert.equal(await button("Approve device").count(), 0);
+    assert.doesNotMatch(await page.innerText("aside"), /Explorer 01/);
+    await button("Close").click();
+  }
+  assert.ok(posts.every((post) => post[1] === "/v1/pairings/lookup"));
+});
+
+test("P4 Escape dismisses lookup but cancels approval and aborts a pending poll", async (t) => {
+  const { page, button, replies, posts, expiresAt } = await waiting(t);
+  await holdResponse(page, "/v1/pairings/status");
+  replies.push({ json: { state: "confirmed", expiresAt } }, { status: 204 });
+  await page.clock.fastForward(5000);
+  await page.waitForFunction(() => window.__release !== undefined);
+  await page.keyboard.press("Escape");
+  await page.locator("aside dialog[open]").waitFor({ state: "detached" });
+  assert.deepEqual(posts.at(-1), [
+    "POST",
+    "/v1/pairings/cancel",
+    "1",
+    "application/json",
+    { id },
+  ]);
+  await lookup({ page, button, replies }, invitation());
+  assert.ok(await releaseResponse(page));
+  assert.equal(await button("Finish pairing").count(), 0);
+  await page.keyboard.press("Escape");
+  await page.clock.fastForward(10000);
+  assert.equal(posts.length, 5);
+});
+
+test("P4 local expiry aborts a stuck status and never enrolls late confirmation", async (t) => {
+  const { page, posts, replies, expiresAt } = await waiting(t);
+  await holdResponse(page, "/v1/pairings/status");
+  replies.push({ json: { state: "confirmed", expiresAt } });
+  await page.clock.fastForward(5000);
+  await page.waitForFunction(() => window.__release !== undefined);
+  await page.clock.fastForward(240000);
+  await page.getByText(/timed out/).waitFor();
+  assert.ok(await releaseResponse(page));
+  assert.equal(posts.length, 3);
+  assert.doesNotMatch(
+    await page.innerText("aside"),
+    /Explorer 01|009876|Finish pairing/,
+  );
+});
+
+test("P4 rejects a mismatched receipt without retrying enrollment", async (t) => {
+  const { page, button, posts, replies, expiresAt } = await waiting(t);
+  replies.push(
+    { json: { state: "confirmed", expiresAt } },
+    {
+      status: 201,
+      json: {
+        deviceId: "other",
+        fingerprint: Buffer.alloc(32, 3).toString("base64"),
+      },
+    },
+  );
+  await page.clock.fastForward(5000);
+  await button("Finish pairing").click();
+  await page.getByText(/could not be verified/).waitFor();
+  await page.clock.fastForward(10000);
+  assert.equal(posts.length, 4);
+  assert.doesNotMatch(
+    await page.innerText("aside"),
+    /Device paired|Explorer 01/,
+  );
+});
+
+test("P4 cancelling lookup preserves a delayed focus check for a replacement account", async (t) => {
+  const { page, button, posts } = await staging(t, true);
+  await button("Devices").click();
+  await button("Pair device").click();
+  await page.fill("aside input", code);
+  await page.route("**/v1/me", (route) =>
+    route.fulfill({ json: { id: "replacement" } }),
+  );
+  await holdResponse(page, "/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => window.__release !== undefined);
+
+  let pending, universe;
+  await page.route("**/v1/me", (route) => { pending = route; });
+  await page.route("**/universe.json", (route) => { universe = route; });
+  const verification = page.waitForRequest("**/v1/me");
+  await button("Check code").click();
+  await verification;
+  await button("Cancel").click();
+  await pending.fulfill({ json: { id: "fixture-user" } });
+  await releaseResponse(page);
+  await page.locator(".field").waitFor({ state: "detached" });
+  assert.equal(await page.locator(".field, aside, polyline, dialog[open]").count(), 0,
+    "cancelling lookup must not leave the previous account's map visible");
+  assert.deepEqual(posts, []);
+  await universe.fulfill({ path: new URL("../private/universe.json", import.meta.url).pathname });
+  await button("Canal loop").waitFor();
+});
+
+test("P4 never sends approval for a replacement account", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button, posts } = fixture;
+  await button("Devices").click();
+  await lookup(fixture, invitation());
+  await page.route("**/v1/me", (route) =>
+    route.fulfill({ json: { id: "replacement" } }),
+  );
+  await button("Approve device").click();
+  await button("Canal loop").waitFor();
+  assert.equal(posts.length, 1);
+  assert.equal(await page.locator("dialog[open]").count(), 0);
+});
+
+test("P4 401 clears the session and comparison", async (t) => {
+  const { page, button, replies } = await waiting(t);
+  replies.push({ status: 401 });
+  await page.clock.fastForward(5000);
+  await button("Sign in").waitFor();
+  assert.equal(await page.locator("aside,dialog[open]").count(), 0);
+});
+
+test("P4 stalled identity verification times out without sending approval", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button, posts } = fixture;
+  await button("Devices").click();
+  await page.clock.install();
+  await lookup(fixture, invitation());
+  await holdResponse(page, "/v1/me");
+  await button("Approve device").click();
+  await page.waitForFunction(() => window.__release !== undefined);
+  await page.clock.fastForward(16000);
+  assert.equal(await button("Close").isVisible(), true);
+  await releaseResponse(page);
+  assert.equal(posts.length, 1);
 });
