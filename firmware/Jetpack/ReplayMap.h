@@ -104,29 +104,39 @@ inline float course() {
   float delta=other-angle;
   return angle+.5f*(1-after/window)*atan2f(sinf(delta),cosf(delta));
 }
-// Rotate the anchors, not the 5x7 glyphs. Each quarter has one diagonal dot.
+// Blend RGB565 directly. Four fractional bits leave enough space between
+// red and blue to interpolate both without carrying across channels.
+inline uint16_t blend565(unsigned a,unsigned b,unsigned t) {
+  unsigned rb=(a&0xf81f)*(16-t)+(b&0xf81f)*t+0x4008;
+  unsigned g=(a&0x07e0)*(16-t)+(b&0x07e0)*t+0x100;
+  return ((rb>>4)&0xf81f)|((g>>4)&0x07e0);
+}
+// Rotate the anchors, not the 5x7 glyphs. Emphasize the diagonal dots.
 struct Compass {
-  struct Mark { int x,y; } marks[8];
+  struct Mark { int x,y; } marks[16];
   explicit Compass(float angle) {
-    for (int i=0;i<8;++i) {
-      float a=i*.7853981634f-angle;
+    for (int i=0;i<16;++i) {
+      float a=i*.3926990817f-angle;
       marks[i]={int(lroundf(112*sinf(a))),int(lroundf(-112*cosf(a)))};
     }
   }
-  uint16_t ink(int x,int y) const {
+  uint16_t ink(int x,int y,uint16_t background) const {
     constexpr uint8_t rows[][7]={
       {17,25,25,21,19,19,17}, // N
       {14,17,17,17,17,17,14}, // O
       {31,1,2,4,8,16,31},     // Z
       {17,17,17,21,21,21,10}  // W
     };
-    for (int i=0;i<8;++i) {
+    for (int i=0;i<16;++i) {
       int u=x-marks[i].x,v=y-marks[i].y;
       if (abs(u)>2 || abs(v)>3) continue;
-      if (i%2) return u*u+v*v<=2?0x9cf3:0;
-      if (rows[i/2][v+3] & (16>> (u+2))) return i?0xffff:0xf800;
+      if (i%4) {
+        int d=u*u+v*v;
+        if (d==0 || (!(i%2) && d==1)) return 0x9cf3;
+        if (d==(i%2?1:2)) return blend565(background,0x9cf3,8);
+      } else if (rows[i/4][v+3] & (16>> (u+2))) return i?0xffff:0xf800;
     }
-    return 0;
+    return background;
   }
 };
 template<class Display> void draw(Display& panel,uint32_t now) {
@@ -166,12 +176,21 @@ template<class Display> void draw(Display& panel,uint32_t now) {
     for (int i=0;i<1440;++i) {
       int x=i%240-120,y=top+i/240-120,r=x*x+y*y;
       auto& pixel=strip[i];
-      if (r<106*106) {
-        // Inverse rotation: each screen pixel samples one source pixel.
-        // The circular clip keeps both coordinates inside the square.
-        int u=120+lroundf(cs*x-sn*y),v=120+lroundf(sn*x+cs*y);
-        pixel=colors[simmap::map[v*240+u]];
-      } else pixel=r>119*119?0:compass.ink(x,y);
+      if (r>119*119) { pixel=0; continue; }
+      // Sample four neighbours under the rotating compass. Clamp the last
+      // row/column and skip interpolation inside flat regions of the map.
+      int u=lroundf(16*(120+cs*x-sn*y)),v=lroundf(16*(120+sn*x+cs*y));
+      int col=u>>4,row=v>>4;
+      const auto* a=&simmap::map[row*240+col];
+      const auto* b=row<239?a+240:a;
+      int right=col<239?1:0;
+      pixel=colors[a[0]];
+      if (a[0]!=a[right] || a[0]!=b[0] || a[0]!=b[right]) {
+        auto upper=blend565(pixel,colors[a[right]],u&15);
+        auto lower=blend565(colors[b[0]],colors[b[right]],u&15);
+        pixel=blend565(upper,lower,v&15);
+      }
+      if (r>=106*106) pixel=compass.ink(x,y,pixel);
       float along=x*dx+y*dy;
       if (along>=93 && 2*fabsf(y*dx-x*dy)<=105-along) pixel=0x07ff;
       if (r<=36) pixel=r<=16?0xffff:0x07ff;

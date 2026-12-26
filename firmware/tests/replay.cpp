@@ -23,6 +23,20 @@ static void checkCourse() {
     assert(Panel::frame[120-nx][118+ny]==0xffff); // W
     assert(Panel::frame[120+lroundf(79.196f*(y-x))][120-lroundf(79.196f*(x+y))]==0x9cf3);
     assert(Panel::frame[86][190]!=0xf800);
+    assert(Panel::frame[0][0]==0 && Panel::frame[120][238]!=0);
+    for (int j=1;j<16;++j) if (j%4) {
+      float a=j*.3926990817f-angle;
+      assert(Panel::frame[120-lroundf(112*cosf(a))][120+lroundf(112*sinf(a))]==0x9cf3);
+    }
+    if (ms==1000) {
+      // The diagonal frame should contain blended grid edges away from labels.
+      bool blended=false;
+      for (int row=80;row<110;++row) for (int col=70;col<170;++col) {
+        auto p=Panel::frame[row][col];
+        if (p>0x0884 && p<0x21ea) blended=true;
+      }
+      assert(blended);
+    }
   };
   check(0,0,1,0); check(1,1000,.7071f,-.7071f);
   check(2,2500,0,-1); check(3,7000,0,-1);

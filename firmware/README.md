@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #43 and #44. **v0.5.3 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
+Refs #13, #43 and #44. **v0.5.4 First Mission** starts in live GPS mode. Send one command per line at 115200 baud with a newline or carriage return:
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
@@ -18,7 +18,7 @@ On macOS close Serial Monitor, run `Play.command` with Python 3.9+, select a tim
 
 `ride` starts automatically after transfer and replays from RAM at original timing. Travel points up. The map, trail and rim arrow turn together under upright labels and a fixed white centre dot. Stops hold the last usable course, initially north. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
 
-The replay rim uses upright Dutch compass marks (red N, white O/Z/W) and dots at the four intermediate directions. They follow the replay course, not the physical orientation of the device. The cyan arrow stays inside the compass.
+The map continues behind the upright Dutch compass marks (red N, white O/Z/W). Three dots per quadrant mark 22.5-degree steps, with a larger diagonal dot. They follow the replay course, not the physical orientation of the device. The cyan arrow stays inside the compass. Bilinear sampling softens the rotating grid and trail while keeping labels sharp.
 
 Replay Sparks start midnight blue if unexplored or steel blue if saved for this same route. Riding through a saved Spark turns it purple. New discoveries stay emerald green until the next ride, even on a second crossing. Replay the same route without resetting to compare visits.
 
