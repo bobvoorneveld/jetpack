@@ -141,10 +141,34 @@ struct Compass {
     return background;
   }
 };
+// Measure running replay only. The first draw after start/resume sets the
+// baseline; pauses never contribute to the estimated shortfall at 4 Hz.
+struct RenderStats {
+  uint32_t start=0,frames=0,peak=0;
+  uint64_t total=0,screen=0;
+  void frame(uint32_t now,bool restart,uint32_t duration,uint32_t display) {
+    if (restart) { *this=RenderStats{}; start=now; return; }
+    ++frames; total+=duration; screen+=display;
+    if (duration>peak) peak=duration;
+    const uint32_t span=now-start;
+    if (span<5000) return;
+    const unsigned missed=span/250>frames ? span/250-frames : 0;
+    char report[192];
+    std::snprintf(report,sizeof report,
+      "PERF fps=%.2f avg_ms=%.2f max_ms=%.2f compute_ms=%.2f display_ms=%.2f missed=%u heap=%u\n",
+      1000.0*frames/span,total/(1000.0*frames),peak/1000.0,
+      (total-screen)/(1000.0*frames),screen/(1000.0*frames),missed,unsigned(ESP.getFreeHeap()));
+    Serial.print(report);
+    *this=RenderStats{}; start=now;
+  }
+};
 template<class Display> void draw(Display& panel,uint32_t now) {
   // Throttle normal motion, but show state changes immediately (dirty).
   // The route clock runs independently in advance(), even on skipped frames.
   if (!dirty && (state!=running || uint32_t(now-painted)<250)) return;
+  const bool restart=dirty;
+  const uint32_t started=micros();
+  uint32_t displayUs=0;
   dirty=false; painted=now;
   float speed; Point p=current(speed); Edge edge(p);
   // Match the iOS movement threshold. current() returns km/h, zero in gaps or at rest.
@@ -201,8 +225,16 @@ template<class Display> void draw(Display& panel,uint32_t now) {
       int bit=(top-32)*240+i;
       if (bits && bit>=0 && bit<240*168 && (bits[bit/8] & (0x80>>(bit%8)))) pixel=0xffff;
     }
+    const uint32_t transfer=micros();
     panel.drawRGBBitmap(0,top,strip,240,6);
+    displayUs+=uint32_t(micros()-transfer);
   }
-  if (!mask.getBuffer()) labels(panel,false); // Low-memory fallback only.
+  if (!bits) { // Low-memory fallback writes directly to the panel.
+    const uint32_t transfer=micros();
+    labels(panel,false);
+    displayUs+=uint32_t(micros()-transfer);
+  }
+  static RenderStats stats;
+  if (state==running) stats.frame(now,restart,uint32_t(micros()-started),displayUs);
 }
 }

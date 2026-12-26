@@ -115,7 +115,7 @@ void setup() {
   // The display labels its SPI clock and data pins SCL and SDA. We only
   // send pixels, so SPI needs no return data pin (MISO).
   SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
-  screenTFT.begin(8000000);
+  screenTFT.begin(16000000); // Faster SPI transfer, not faster route playback.
   drawSplash();
   showStatus(millis());
 }

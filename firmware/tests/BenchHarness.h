@@ -30,6 +30,9 @@ struct GFXcanvas1 {
 };
 std::uint32_t clockNow=1500;
 unsigned long millis() { return clockNow; }
+uint32_t fakeUs=UINT32_MAX-20000;
+uint32_t micros() { return fakeUs; }
+struct HeapProbe { unsigned getFreeHeap() const { return 12345; } } ESP;
 void delay(int) {}
 int pin=-1, red=-1, green=-1, blue=-1;
 void rgbLedWrite(int gpio,int r,int g,int b) { pin=gpio; red=r; green=g; blue=b; }
@@ -40,12 +43,14 @@ struct Panel {
   void drawRGBBitmap(int x,int y,uint16_t* pixels,int w,int h) {
     assert(x>=0 && y>=0 && w>0 && h>0 && x+w<=240 && y+h<=240);
     for (int row=0;row<h;++row) std::memcpy(&frame[y+row][x],pixels+row*w,w*sizeof(uint16_t));
+    fakeUs+=1500;
     ++strips;
   }
   int dc,cs,rst,triangles=0,dots=0,clears=0;
   bool title=false,version=false;
   std::vector<std::string> text;
-  void begin(int) {} void fillScreen(int) {} void setTextColor(int) {}
+  static inline int frequency=0;
+  void begin(int hz) {frequency=hz;} void fillScreen(int) {} void setTextColor(int) {}
   void setCursor(int,int) {} void setTextSize(int) {}
   void fillRect(int,int,int,int,int) { ++clears; }
   void fillTriangle(int,int,int,int,int,int,int) {++triangles;}

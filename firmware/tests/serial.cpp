@@ -2,6 +2,7 @@
 #include "../Jetpack/Jetpack.ino"
 int main() {
   setup();
+  assert(Panel::frequency==16000000);
   assert(Serial.baud==115200);
   if (!contains(Serial.text,"FLASH physical=0 configured=0 ota0=0 ota1=0 data=0 layout=BLOCKED")) {
     puts("FAIL: missing fail-closed read-only flash report"); return 1;
