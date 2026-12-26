@@ -4,26 +4,45 @@ On your way home, you notice a street across the canal that is still blank on yo
 
 Jetpack encourages movement and curiosity, not competition. Walk, ride, roll or paddle. The idea is to explore without a car, but you decide which trips count. There are no leaderboards, prescribed routes or streaks to maintain. Everyone starts with a blank map, without historical imports.
 
-**Status:** design and local iOS prototype. No public app release yet.
+**Prototype, not a public release.** The source is open; your map is private. The iPhone app and the round bike computer are being tested. The web dashboard uses sample trips. Connecting the bike computer to Wi-Fi does not yet link it to an account or sync rides.
+
+## Start here
+
+Imagine recording a bike ride. You press Start, take a detour, pause for a ferry and resume on the other side. That trip is one **Mission**. Your private map, the **Universe**, gains the hexagons you touched while recording. The ferry crossing stays blank. The compass points to the closest place you have not explored, not to a prescribed destination.
+
+| If you want to… | Start with… |
+| --- | --- |
+| Try the dashboard | [Vue and TypeScript web app](apps/web/README.md) — synthetic Missions and devices |
+| Understand accounts | [Swift Hummingbird API](apps/api/README.md) — PostgreSQL, email login and passkeys |
+| Explore the electronics | [GPS parser](firmware/gps/README.md) and [Wi-Fi bench](firmware/wifi/README.md) — separate experiments, not a combined release |
+| Follow the prototypes | [iPhone app](https://github.com/bobvoorneveld/jetpack/pull/64) and [ESP32-S3 with round display](https://github.com/bobvoorneveld/jetpack/pull/63) — review branches, not part of this main snapshot |
+| Understand device ownership | [Pairing specification and model](docs/pairing/README.md) — not a live enrollment service |
+
+### A first test without hardware or an account
+
+From the repository root, use Python 3 to run the pairing model. It checks cases such as an expired invitation or a second person trying to claim a device. No phone, database or network connection is needed.
+
+```sh
+cd docs/pairing
+python3 -B -m unittest discover -s .
+```
 
 ## JetGrid
 
 Two independent layers of regular hexagons use Web Mercator and axial coordinates. Both origins are at the Martinitoren in Groningen (53.21938073° N, 6.56821468° E).
 
-- A **Sector** is a large hexagon, roughly the area of a Squadrat.
-- A **Spark** is a small hexagon, roughly the area of a Squadratinho. There is no finer layer.
+- **Sectors** show the bigger picture. **Sparks** show the finer detail.
 - An **Island** is a connected group of visited cells that share edges on one layer.
-- A **Galaxy** is the proposed largest connected core of an Island. A core cell and all its immediate neighbors must have been visited. A narrow bridge can join two Islands without connecting their cores. Compute Galaxies separately for each layer.
-- A **Mission** is a recorded trip. Your **Universe** is your personal map across both layers.
+- A **Galaxy** is the largest edge-connected group of visited cells that each have six visited neighbors. A narrow bridge can connect two areas without connecting their cores. Each layer has its own Galaxy.
 
 One Sector has the projected area of 64 Sparks. This is an area ratio, not a nesting rule. Both layers follow the original track. You never need to fill a Sector with Sparks to discover it.
 
-## How a Mission works
+## Mission rules and planned sync
 
 1. Start, pause, resume and stop manually. No movement-based auto-pause. Only active recording counts.
 2. Save the original track locally. Connect consecutive valid GPS fixes within each uninterrupted segment. Count every cell touched by the line, even at a corner or edge, including cells with no fix inside. Never bridge pauses or trips. The signal-loss policy still needs field testing.
-3. On the selected layer, find the nearest unexplored cell, even behind you. Show distance to its nearest edge and point toward its center alongside a small honeycomb map. This is a bearing, not a route.
-4. Keep discoveries available offline across restarts. The planned sync service will upload periodically, preserve original tracks and show both maps privately. Retrying an upload must not duplicate a trip.
+3. On the selected layer, aim at the nearest point on the boundary of an unexplored cell. Measure distance to that same point, even when it is behind you. This is a bearing, not a route.
+4. Jetpack Lite is designed to record offline using its own GPS. The planned phone controls start three independent actions over Bluetooth: link the device, upload Missions or fetch the latest map. The device uses Wi-Fi to talk to the hosted service. Keep local tracks until the server confirms receipt. Retrying must not duplicate a trip.
 
 ## First field test
 
@@ -31,7 +50,9 @@ Walk a block offline. Cross a Spark between fixes, pause, move and resume. Check
 
 ## Architecture and contributions
 
-The iPhone app works independently of dedicated hardware. Jetpack Lite will connect an ESP32-S3 to the phone via Bluetooth. Jetpack Pro will use a cellular LilyGO board. The planned monorepo covers iOS, shared Swift logic, a Hummingbird API backed by PostgreSQL/PostGIS, and firmware.
+The iPhone app can be used without the bike computer. Both are intended to share one managed service. The server will keep original tracks and rebuild the private map; the bike computer will not need to download your track history.
+
+Read the [contributor guide](AGENTS.md) and [verification guide](docs/verification.md) before making changes.
 
 Use English for code, commits, issues and documentation. English is the app’s source language, with Dutch localization. Test all clients with the same synthetic traces, especially corners, edges, pauses and overlapping trips. Never commit personal location data or credentials.
 
