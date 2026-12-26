@@ -23,6 +23,9 @@ constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
 Adafruit_GC9A01A screenTFT(&SPI, lcdDC, lcdCS, lcdRST);
 constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
 
+#ifdef JETPACK_BLE_DEBUG
+#include "DebugBLE.h"
+#endif
 void drawSplash();
 void showStatus(uint32_t now) {
   // Cache what is on the panel, not the state of the ride. Replay overwrites
@@ -34,6 +37,9 @@ void showStatus(uint32_t now) {
   static unsigned location=0;
   static unsigned phase=0;
   static uint64_t drawnTrail=0;
+#ifdef JETPACK_BLE_DEBUG
+  if (debugBLE::tick(now)) { displayed=MissionBench::ended; phase=99; return; }
+#endif
   if (replay::active) {
     displayed=MissionBench::ended; phase=99;
     replay::draw(screenTFT,now); return;
@@ -117,6 +123,9 @@ void setup() {
   SPI.begin(lcdSCL, -1, lcdSDA, lcdCS);
   screenTFT.begin(16000000); // Faster SPI transfer, not faster route playback.
   drawSplash();
+#ifdef JETPACK_BLE_DEBUG
+  pinMode(0,INPUT_PULLUP);
+#endif
   showStatus(millis());
 }
 

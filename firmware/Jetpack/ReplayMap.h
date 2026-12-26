@@ -143,11 +143,12 @@ struct Compass {
 };
 // Measure running replay only. The first draw after start/resume sets the
 // baseline; pauses never contribute to the estimated shortfall at 4 Hz.
+inline char latestPerf[192]{};
 struct RenderStats {
   uint32_t start=0,frames=0,peak=0;
   uint64_t total=0,screen=0;
   void frame(uint32_t now,bool restart,uint32_t duration,uint32_t display) {
-    if (restart) { *this=RenderStats{}; start=now; return; }
+    if (restart) { latestPerf[0]=0; *this=RenderStats{}; start=now; return; }
     ++frames; total+=duration; screen+=display;
     if (duration>peak) peak=duration;
     const uint32_t span=now-start;
@@ -158,6 +159,7 @@ struct RenderStats {
       "PERF fps=%.2f avg_ms=%.2f max_ms=%.2f compute_ms=%.2f display_ms=%.2f missed=%u heap=%u\n",
       1000.0*frames/span,total/(1000.0*frames),peak/1000.0,
       (total-screen)/(1000.0*frames),screen/(1000.0*frames),missed,unsigned(ESP.getFreeHeap()));
+    std::strcpy(latestPerf,report);
     Serial.print(report);
     *this=RenderStats{}; start=now;
   }
