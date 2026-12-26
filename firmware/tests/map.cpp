@@ -5,8 +5,12 @@ void tick(const char* line="") {
   Serial.input=line; clockNow+=1000; loop();
 }
 int main() {
+  assert(sizeof simmap::map==28800 && "two indexed pixels per byte");
+  for (unsigned i=0;i<240*240;++i) simmap::paint(i,i%16);
+  for (unsigned i=0;i<240*240;++i) assert(simmap::ink(i)==i%16);
   setup(); tick("sim\n");
   assert(Panel::strips && "missing map");
+  auto* simStrip=Panel::lastStrip;
   assert(screenTFT.text[screenTFT.text.size()-2]=="20 m");
   assert(screenTFT.text.back()=="NO SYNC");
   uint16_t start[240][240];
@@ -58,5 +62,11 @@ int main() {
     assert(Panel::frame[163][60]==0xFFFF && Panel::frame[199][179]==0xFFFF);
     assert(Panel::frame[163][61]!=0xFFFF && Panel::frame[163][61]!=0x0002);
   }
+  replay::Point p{0,0,0,0,100};
+  std::memcpy(replay::bytes,&p,sizeof p);
+  replay::count=1; replay::state=replay::ended; replay::dirty=true;
+  Panel::lastStrip=nullptr;
+  replay::draw(screenTFT,clockNow);
+  assert(simStrip && Panel::lastStrip==simStrip && "reuse one SPI strip");
   puts("PASS: clipped, moving round map, rim guidance, lap, pause and live restoration");
 }

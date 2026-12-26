@@ -7,7 +7,16 @@
 namespace simmap {
 // Both map modes reuse this pixel buffer. Values select grid, visited cell,
 // unvisited cell or trail; the buffer is rebuilt, never saved as visit data.
-inline uint8_t map[240*240];
+inline uint8_t map[240*240/2];
+// Both modes run on loop() and drawRGBBitmap consumes each strip synchronously.
+inline uint16_t strip[240*6];
+// Even pixels occupy the low nibble. Update one index without erasing its neighbour.
+inline uint8_t ink(unsigned i) { return (map[i/2]>>((i&1)*4))&15; }
+inline void paint(unsigned i,uint8_t value) {
+  auto& pair=map[i/2];
+  unsigned shift=(i&1)*4;
+  pair=uint8_t((pair & ~(15u<<shift)) | ((value&15u)<<shift));
+}
 struct Cell { int q,r; };
 constexpr Cell neighbors[]={{0,-1},{1,-1},{1,0},{0,1},{-1,1},{-1,0}};
 constexpr float cosine30=0.8660254f;
@@ -50,7 +59,6 @@ struct Scene {
 template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan,uint64_t trail,
                                   const uint8_t* labels,bool flying) {
   constexpr uint16_t palette[]={0x21EA,0x136D,0x0884,0x07FF};
-  static uint16_t strip[240*6];
   constexpr int pitch=44;
   for (auto& pixel:map) pixel=0;
   {
@@ -63,7 +71,7 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
         int dy=std::abs(j-cy);
         int half=int((pitch-dy)*.57735027f)-1;
         for (int x=cx-half;x<=cx+half;++x)
-          if (x>=0 && x<240) map[j*240+x]=fill;
+          if (x>=0 && x<240) paint(j*240+x,fill);
       }
     }
     for (int s=0;s<48;++s) {
@@ -78,7 +86,7 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
         int x=120+lroundf(pitch*col*cosine30);
         int y=120+lroundf(pitch*(row+col*.5f+scene.fraction));
         for (int j=y-1;j<=y+1;++j) if (j>=0 && j<240)
-          for (int i=x-1;i<=x+1;++i) if (i>=0 && i<240) map[j*240+i]=3;
+          for (int i=x-1;i<=x+1;++i) if (i>=0 && i<240) paint(j*240+i,3);
       }
     }
   }
@@ -97,7 +105,7 @@ template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cya
         // Work backwards from each screen pixel to the source map. Forward
         // rotation would leave holes where rounded pixels miss a destination.
         int u=120+lroundf(cs*x-sn*y), v=120+lroundf(sn*x+cs*y);
-        p=palette[map[v*240+u]];
+        p=palette[ink(v*240+u)];
       }
       if (std::abs(x)<=58 && y>=-79 && y<=-58) p=0x0002;
       float along=x*dx+y*dy;

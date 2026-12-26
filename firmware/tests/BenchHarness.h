@@ -40,7 +40,9 @@ struct Bus { int clk=-1,data=-1; void begin(int c,int,int d,int) {clk=c;data=d;}
 struct Panel {
   static inline uint16_t frame[240][240]{};
   static inline unsigned strips=0;
+  static inline uint16_t* lastStrip=nullptr;
   void drawRGBBitmap(int x,int y,uint16_t* pixels,int w,int h) {
+    lastStrip=pixels;
     assert(x>=0 && y>=0 && w>0 && h>0 && x+w<=240 && y+h<=240);
     for (int row=0;row<h;++row) std::memcpy(&frame[y+row][x],pixels+row*w,w*sizeof(uint16_t));
     fakeUs+=1500;

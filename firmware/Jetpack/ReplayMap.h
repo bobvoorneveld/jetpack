@@ -61,7 +61,7 @@ inline void raster(Point p) {
         constexpr float inset=2;
         int half=int(floorf(fminf(pitch/2-inset,pitch-2*inset-2*h*abs(dy))));
         for (int x=cx-half;x<=cx+half;++x)
-          if (x>=0 && x<240) pixels[(cy+dy)*240+x]=fill;
+          if (x>=0 && x<240) simmap::paint((cy+dy)*240+x,fill);
       }
     }
   }
@@ -76,7 +76,7 @@ inline void raster(Point p) {
       int x=120+lroundf(pitch*(a.x-p.x+f*(b.x-a.x)));
       int y=120+lroundf(pitch*(a.y-p.y+f*(b.y-a.y)));
       for (int v=y-1;v<=y+1;++v) for (int u=x-1;u<=x+1;++u)
-        if (v>=0 && v<240 && u>=0 && u<240) pixels[v*240+u]=3;
+        if (v>=0 && v<240 && u>=0 && u<240) simmap::paint(v*240+u,3);
     }
   }
 }
@@ -197,7 +197,7 @@ template<class Display> void draw(Display& panel,uint32_t now) {
   if (bits) { mask.fillScreen(0); mask.setTextWrap(false); labels(mask,true); }
   // Grid, known, unseen, trail, revisited, newly discovered (RGB565).
   constexpr uint16_t colors[]={0x21EA,0x2A2C,0x0884,0x07FF,0x6A52,0x046E};
-  static uint16_t strip[1440];
+  auto& strip=simmap::strip;
   // Expand palette indices to display colors six rows at a time so we do
   // not need a second full-screen buffer for the rim, arrow and marker.
   for (int top=0;top<240;top+=6) {
@@ -209,13 +209,14 @@ template<class Display> void draw(Display& panel,uint32_t now) {
       // row/column and skip interpolation inside flat regions of the map.
       int u=lroundf(16*(120+cs*x-sn*y)),v=lroundf(16*(120+sn*x+cs*y));
       int col=u>>4,row=v>>4;
-      const auto* a=&simmap::map[row*240+col];
-      const auto* b=row<239?a+240:a;
+      int a=row*240+col, b=row<239?a+240:a;
       int right=col<239?1:0;
-      pixel=colors[a[0]];
-      if (a[0]!=a[right] || a[0]!=b[0] || a[0]!=b[right]) {
-        auto upper=blend565(pixel,colors[a[right]],u&15);
-        auto lower=blend565(colors[b[0]],colors[b[right]],u&15);
+      auto tl=simmap::ink(a),tr=simmap::ink(a+right);
+      auto bl=simmap::ink(b),br=simmap::ink(b+right);
+      pixel=colors[tl];
+      if (tl!=tr || tl!=bl || tl!=br) {
+        auto upper=blend565(pixel,colors[tr],u&15);
+        auto lower=blend565(colors[bl],colors[br],u&15);
         pixel=blend565(upper,lower,v&15);
       }
       if (r>=106*106) pixel=compass.ink(x,y,pixel);
