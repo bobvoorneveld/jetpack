@@ -9,6 +9,9 @@ struct Explore: View {
   @StateObject private var rec = Recorder()
   @AppStorage("mapLayers") private var layers: LayerMode = .both
   @AppStorage("mapTheme") private var theme: MapTheme = .nightFlight
+  #if os(iOS) && DEBUG
+  @State private var showBench = false
+  #endif
   @State private var confirmReset = false
   @AppStorage("instrument") private var instrument = 0
   @Environment(\.scenePhase) private var lifecycle
@@ -33,6 +36,9 @@ struct Explore: View {
             Text("Sectors · \(rec.sectors.count)").tag(LayerMode.sectors)
           }.pickerStyle(.segmented)
           Menu {
+            #if os(iOS) && DEBUG
+            Button("Jetpack debug") { showBench = true }
+            #endif
             Picker("Display", selection: $instrument) {
               Text("Map").tag(0)
               Text("Jetpack · 240 × 240").tag(1)
@@ -87,6 +93,9 @@ struct Explore: View {
       }.padding(.horizontal, 14).padding(.vertical, 8)
     }
     .preferredColorScheme(instrument != 0 || theme == .nightFlight ? .dark : nil)
+    #if os(iOS) && DEBUG
+    .sheet(isPresented: $showBench) { WiFiSetup() }
+    #endif
     .alert("Reset your world?", isPresented: $confirmReset) {
       Button("Cancel", role: .cancel) {}
       Button("Delete everything", role: .destructive) { rec.resetWorld() }
