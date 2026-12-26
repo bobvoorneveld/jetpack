@@ -9,31 +9,40 @@
 #include <nvs.h>
 #endif
 
+template<class Partition> inline const char* flashLayout(uint32_t physical,uint32_t configured,
+    const Partition* ota,const Partition* first,const Partition* second,const Partition* store,bool fat) {
+  if (physical<configured || configured<0x400000 || !ota || ota->address!=0xe000 || ota->size!=0x2000 ||
+      !first || first->address!=0x10000 || !second || !store) return "BLOCKED";
+  if (fat && configured==0x1000000 && first->size==0x300000 && second->address==0x310000 &&
+      second->size==0x300000 && store->address==0x610000 && store->size==0x9e0000) return "FAT16M";
+  if (!fat && first->size==0x140000 && second->address==0x150000 && second->size==0x140000 &&
+      store->address==0x290000 && store->size==0x160000) return "DEFAULT";
+  return "BLOCKED";
+}
+
 inline void reportFlash() {
   // Compare the physical chip with the layout selected at build time.
   // Partition sizes are capacities, not free space. This probe writes nothing.
   uint32_t physical=0, configured=0, a=0, b=0, data=0;
-  bool known=false;
+  const char* layout="BLOCKED";
 #ifdef ARDUINO
   auto* chip=esp_flash_default_chip;
   auto* first=esp_partition_find_first(ESP_PARTITION_TYPE_APP,ESP_PARTITION_SUBTYPE_APP_OTA_0,nullptr);
   auto* second=esp_partition_find_first(ESP_PARTITION_TYPE_APP,ESP_PARTITION_SUBTYPE_APP_OTA_1,nullptr);
   auto* store=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_SPIFFS,"spiffs");
+  const bool fat=!store;
+  if (fat) store=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_FAT,"ffat");
   auto* ota=esp_partition_find_first(ESP_PARTITION_TYPE_DATA,ESP_PARTITION_SUBTYPE_DATA_OTA,nullptr);
   if (first) a=first->size;
   if (second) b=second->size;
   if (store) data=store->size;
-  known=chip && esp_flash_get_physical_size(chip,&physical)==ESP_OK &&
-    esp_flash_get_size(chip,&configured)==ESP_OK && physical>=configured && configured>=0x400000 &&
-    ota && ota->address==0xe000 && ota->size==0x2000 &&
-    first && first->address==0x10000 && a==0x140000 &&
-    second && second->address==0x150000 && b==0x140000 &&
-    store && store->address==0x290000 && data==0x160000;
+  if (chip && esp_flash_get_physical_size(chip,&physical)==ESP_OK && esp_flash_get_size(chip,&configured)==ESP_OK)
+    layout=flashLayout(physical,configured,ota,first,second,store,fat);
 #endif
   char text[160];
   std::snprintf(text,sizeof text,"FLASH physical=%lu configured=%lu ota0=%lu ota1=%lu data=%lu layout=%s\n",
     (unsigned long)physical,(unsigned long)configured,(unsigned long)a,(unsigned long)b,(unsigned long)data,
-    known ? "DEFAULT" : "BLOCKED");
+    layout);
   Serial.print(text);
 }
 

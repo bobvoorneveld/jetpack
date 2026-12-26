@@ -7,7 +7,7 @@ int main() {
   if (!contains(Serial.text,"FLASH physical=0 configured=0 ota0=0 ota1=0 data=0 layout=BLOCKED")) {
     puts("FAIL: missing fail-closed read-only flash report"); return 1;
   }
-  assert(contains(Serial.text,"v0.5.5 First Mission"));
+  assert(contains(Serial.text,"v0.5.6 First Mission"));
   assert(HardwareSerial::probe && HardwareSerial::probe->rx==4 && HardwareSerial::probe->tx==-1);
   assert(HardwareSerial::probe->number==1 && HardwareSerial::probe->baud==9600);
   assert(HardwareSerial::probe->config==SERIAL_8N1);
