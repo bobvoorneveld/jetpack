@@ -15,6 +15,11 @@ static void checkCourse() {
     replay::state=i+1==replay::count?replay::ended:replay::running;
     replay::dirty=true;
     replay::draw(screenTFT,ms);
+    if (ms==0) {
+      // Eastbound: the straight boundary sits 38 pixels above the rider.
+      for (int row=81;row<=83;++row) assert(Panel::frame[row][120]==0x21ea);
+      assert(Panel::frame[84][120]==0x0884);
+    }
     // Eastbound: north is left. Northbound: north is up.
     int nx=lroundf(-112*x),ny=lroundf(112*y);
     assert(Panel::frame[120+ny][120+nx]==0xf800);

@@ -57,7 +57,9 @@ inline void raster(Point p) {
       auto fill=static_cast<uint8_t>(sparkInk(q,r));
       for (int dy=-44;dy<=44;++dy) {
         if (cy+dy<0 || cy+dy>=240) continue;
-        int half=int(fminf(pitch/2,pitch-2*h*abs(dy)))-1;
+        // Inset the fill on all six sides so rotation cannot wash out the grid.
+        constexpr float inset=2;
+        int half=int(floorf(fminf(pitch/2-inset,pitch-2*inset-2*h*abs(dy))));
         for (int x=cx-half;x<=cx+half;++x)
           if (x>=0 && x<240) pixels[(cy+dy)*240+x]=fill;
       }
