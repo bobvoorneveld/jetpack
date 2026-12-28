@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       pairing: ${{ steps.scope.outputs.pairing }}
+      firmware_host: ${{ steps.scope.outputs.firmware_host }}
+      host_check_removed: ${{ steps.scope.outputs.host_check_removed }}
       gps: ${{ steps.scope.outputs.gps }}
       wifi: ${{ steps.scope.outputs.wifi }}
       web: ${{ steps.scope.outputs.web }}
@@ -64,6 +66,28 @@ jobs:
             printf '%s=%s\n' "$name" "$selected" >> "$GITHUB_OUTPUT"
             printf -- '- `%s`: %s\n' "$path" "$reason" >> "$GITHUB_STEP_SUMMARY"
           done
+          # Earlier release trees have only gps/ and wifi/. Never skip a deleted sketch.
+          firmware_host=false
+          if ! git diff --quiet "$base" HEAD -- firmware/Jetpack firmware/tests firmware/replay; then
+            firmware_host=true
+            reason='sketch or host paths changed (including deletions); verification required'
+          elif [[ ! -d firmware/Jetpack && ! -d firmware/tests && ! -d firmware/replay ]]; then
+            reason='absent from this checkout; no host tests ran'
+          elif git diff --quiet "$base" HEAD -- firmware/ .github/; then
+            reason='present but unchanged; no host tests ran'
+          else
+            firmware_host=true
+            reason='firmware or workflow changed; verification required'
+          fi
+          printf 'firmware_host=%s\n' "$firmware_host" >> "$GITHUB_OUTPUT"
+          printf -- '- Firmware host: %s\n' "$reason" >> "$GITHUB_STEP_SUMMARY"
+          # A glob alone would silently lose previously required host checks.
+          host_check_removed=false
+          if ! git diff --no-renames --quiet --diff-filter=D "$base" HEAD -- \
+              'firmware/tests/check_*.py' ':!firmware/tests/check_ble_startup.py' firmware/tests/replay.cpp; then
+            host_check_removed=true
+          fi
+          printf 'host_check_removed=%s\n' "$host_check_removed" >> "$GITHUB_OUTPUT"
           # Unlike component jobs, integration applicability must survive deletion.
           passkey_e2e=false
           if ! git diff --quiet "$base" HEAD -- apps/api apps/web; then
@@ -115,6 +139,65 @@ jobs:
       - name: Run reference model tests
         working-directory: docs/pairing
         run: python3 -B -m unittest discover -s . -v
+
+  firmware-host:
+    name: Jetpack sketch host tests (not target or hardware)
+    needs: changes
+    if: needs.changes.outputs.firmware_host == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run sketch host checks
+        env:
+          HOST_CHECK_REMOVED: ${{ needs.changes.outputs.host_check_removed }}
+        working-directory: firmware
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${HOST_CHECK_REMOVED:-false}" == true ]]; then
+            echo 'Required firmware host check removed' >&2
+            exit 1
+          fi
+          test -f Jetpack/Jetpack.ino
+          export TMPDIR="$RUNNER_TEMP"
+          out=$(mktemp -d "$RUNNER_TEMP/jetpack-host.XXXXXX")
+          trap 'rm -rf "$out"' EXIT
+          shopt -s nullglob
+          sources=(tests/*.cpp)
+          (( ${#sources[@]} > 0 )) || { echo 'Missing host tests' >&2; exit 1; }
+          for source in "${sources[@]}"; do
+            binary="$out/$(basename "$source" .cpp)"
+            echo "Building and running $source"
+            clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti "$source" -o "$binary"
+            "$binary" </dev/null
+          done
+          # The startup check needs a target ELF; it is not a host test.
+          for check in tests/check_*.py; do
+            [[ "$check" == tests/check_ble_startup.py ]] && continue
+            echo "Running $check"
+            if [[ "$check" == tests/check_ble_replay.py ]]; then
+              test -x "$out/replay"
+              JETPACK_HOST="$out/replay" python3 -B "$check"
+            else
+              python3 -B "$check"
+            fi
+          done
+          # Older replay branches have a synthetic player test instead of BLE.
+          if [[ -f replay/test_player.py ]]; then
+            test -x "$out/replay"
+            JETPACK_HOST="$out/replay" python3 -B replay/test_player.py
+          elif [[ -f Jetpack/Replay.h || -f tests/replay.cpp || -d replay ]]; then
+            test -x "$out/replay" && test -f tests/check_ble_replay.py || {
+              echo 'Missing replay host or integration check' >&2
+              exit 1
+            }
+          fi
 
   firmware:
     name: Firmware host tests (not target or hardware)
