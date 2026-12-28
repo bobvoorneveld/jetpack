@@ -1,0 +1,3 @@
+"NSCameraUsageDescription" = "Scan de koppelcode op je Jetpack-scherm.";
+"NSBluetoothAlwaysUsageDescription" = "Verbind met Jetpack om wifi in te stellen en de simulatie te bedienen.";
+"NSLocationWhenInUseUsageDescription" = "Jetpack toont je positie op de kaart terwijl de app open is.";
