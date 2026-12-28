@@ -23,10 +23,10 @@ constexpr int lcdDC=9, lcdCS=10, lcdSDA=11, lcdSCL=12, lcdRST=13;
 Adafruit_GC9A01A screenTFT(&SPI, lcdDC, lcdCS, lcdRST);
 constexpr uint16_t spaceColor=0x0083, iceColor=0x3F7F;
 
+void drawSplash();
 #ifdef JETPACK_BLE_DEBUG
 #include "DebugBLE.h"
 #endif
-void drawSplash();
 void showStatus(uint32_t now) {
   // Cache what is on the panel, not the state of the ride. Replay overwrites
   // the entire panel, so invalidate the cached view before returning from it.
@@ -112,7 +112,7 @@ void showStatus(uint32_t now) {
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.5.7 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.5.13 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   reportFlash();
 #ifdef ARDUINO
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
@@ -140,7 +140,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.5.7");
+  screenTFT.print("v0.5.13");
 }
 
 // Animate only the perimeter, without clearing the logo.
@@ -167,6 +167,14 @@ void loop() {
     gpsInput.ingest(static_cast<char>(value),now);
   }
   gpsInput.sky.expire(now);
+#ifdef JETPACK_BLE_DEBUG
+  if (debugBLE::restartPending()) {
+    showStatus(now);
+    if (debugBLE::restartReady(now)) ESP.restart();
+    delay(20);
+    return;
+  }
+#endif
   bench.tick(now);
   showStatus(now);
   if (bench.mode==MissionBench::live && !replay::active) orbit(now);

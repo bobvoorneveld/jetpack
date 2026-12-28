@@ -4,6 +4,18 @@
 #include <cstring>
 
 namespace bleMailbox {
+inline bool control(const uint8_t* data,size_t n,bool saved) {
+  if (n==5 && !std::memcmp(data,"tstop",5)) return true;
+  if (saved && n==5 && !std::memcmp(data,"pstop",5)) return true;
+  if (saved && n==15 && !std::memcmp(data,"pair:",5)) {
+    for (size_t i=5;i<n;++i) if (data[i]<'0' || data[i]>'9') return false;
+    return true;
+  }
+  if (saved && ((n==3 && !std::memcmp(data,"won",3)) || (n==4 && !std::memcmp(data,"woff",4)))) return true;
+  constexpr const char* controls[]={"sim","ride","pause","resume","stop","gps"};
+  for (auto verb:controls) if (n==std::strlen(verb) && !std::memcmp(data,verb,n)) return true;
+  return false;
+}
 inline char pending[160]{};
 inline unsigned pendingSize=0;
 inline bool processing=false;

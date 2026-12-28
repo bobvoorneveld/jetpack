@@ -1,0 +1,104 @@
+#pragma once
+// Temporary #33 staging bench only. Caller supplies fresh authenticated Unix seconds.
+#include <stdint.h>
+#include <string.h>
+#include <time.h>
+#include <tuple>
+#ifdef ESP_PLATFORM
+#include <esp_http_client.h>
+#include <esp_crt_bundle.h>
+#include <esp_log.h>
+#include <mbedtls/ssl.h>
+#ifndef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE
+#error "Pairing requires the ESP certificate bundle"
+#endif
+// IDF 6.1.1 esp_crt_bundle.c exports this callback but not its declaration.
+extern "C" int esp_crt_verify_callback(void*, mbedtls_x509_crt*, int, uint32_t*);
+#endif
+
+namespace benchTLS {
+// crt_bundle_attach has no user context. Synchronous open runs on this task.
+inline thread_local tm* clockUTC = nullptr;
+inline int verify(void* context, mbedtls_x509_crt* cert, int depth, uint32_t* flags) {
+    auto t = static_cast<const tm*>(context);
+    if (!t || !cert || !flags) return MBEDTLS_ERR_X509_FATAL_ERROR;
+#ifdef CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_CROSS_SIGNED_VERIFY
+    // IDF synthesizes a key-only trust anchor, never a peer certificate.
+    if (depth > 0 && !cert->raw.p && !cert->valid_from.year && !cert->valid_to.year)
+        return esp_crt_verify_callback(nullptr, cert, depth, flags);
+#endif
+    const auto now = std::make_tuple(t->tm_year+1900, t->tm_mon+1, t->tm_mday,
+                                     t->tm_hour, t->tm_min, t->tm_sec);
+    auto date = [](const mbedtls_x509_time& d) {
+        return std::tie(d.year, d.mon, d.day, d.hour, d.min, d.sec);
+    };
+    if (now < date(cert->valid_from) || now > date(cert->valid_to))
+        return MBEDTLS_ERR_X509_FATAL_ERROR;
+    return esp_crt_verify_callback(nullptr, cert, depth, flags);
+}
+inline esp_err_t attach(void* conf) {
+    const auto result = esp_crt_bundle_attach(conf);
+    // esp-tls ignores the return value; install a rejecting callback even on failure.
+    mbedtls_ssl_conf_verify(static_cast<mbedtls_ssl_config*>(conf), verify,
+                            result == ESP_OK ? clockUTC : nullptr);
+    return result;
+}
+inline bool deviceSecret(const char* s) {
+    // Canonical padded encoding of exactly 32 bytes, including zero pad bits.
+    return strlen(s) == 44 && s[43] == '=' && strchr("AEIMQUYcgkosw048", s[42]) &&
+        strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") == 43;
+}
+
+// Returns HTTP status or -1. No perform() redirect/auth retry machinery.
+inline int post(const char* path, const char* json, const char* secret, uint64_t utc,
+                char* response, size_t capacity) {
+    if (!response || !capacity) return -1;
+    response[0] = 0;
+    if (!path || !json || !*json || !secret || !utc || utc > 253402300799ULL ||
+        clockUTC || strlen(json) > 4096 || capacity > INT32_MAX) return -1;
+    if (!strcmp(path, "/v1/pairings")) {
+        if (*secret) return -1;
+    } else if ((strcmp(path, "/v1/pairings/status") && strcmp(path, "/v1/pairings/confirm") &&
+                strcmp(path, "/v1/pairings/cancel")) || !deviceSecret(secret)) return -1;
+    const time_t seconds = static_cast<time_t>(utc);
+    tm now{};
+    if (static_cast<uint64_t>(seconds) != utc || !gmtime_r(&seconds, &now)) return -1;
+
+    // IDF debug logging prints entire request headers. Leave this tag muted.
+    esp_log_level_set("HTTP_CLIENT", ESP_LOG_NONE);
+    if (esp_log_level_get("HTTP_CLIENT") != ESP_LOG_NONE) return -1;
+    esp_http_client_config_t cfg{};
+    cfg.host = "staging.jetpack.bobvoorneveld.nl";
+    cfg.path = path;
+    cfg.method = HTTP_METHOD_POST;
+    cfg.transport_type = HTTP_TRANSPORT_OVER_SSL;
+    cfg.crt_bundle_attach = attach;
+    cfg.disable_auto_redirect = true;
+    cfg.timeout_ms = 7000;
+    auto client = esp_http_client_init(&cfg);
+    if (!client) return -1;
+    char auth[53] = "Pairing ";
+    if (*secret) memcpy(auth + 8, secret, 45);
+    int result = -1;
+    const int len = static_cast<int>(strlen(json));
+    if (esp_http_client_set_header(client, "Content-Type", "application/json") == ESP_OK &&
+        esp_http_client_set_header(client, "Cache-Control", "no-store") == ESP_OK &&
+        (!*secret || esp_http_client_set_header(client, "Authorization", auth) == ESP_OK)) {
+        clockUTC = &now;
+        const auto opened = esp_http_client_open(client, len);
+        clockUTC = nullptr;
+        if (opened == ESP_OK && esp_http_client_write(client, json, len) == len &&
+            esp_http_client_fetch_headers(client) >= 0) {
+            int n = esp_http_client_read(client, response, static_cast<int>(capacity));
+            if (n >= 0 && static_cast<size_t>(n) < capacity && !memchr(response, 0, n) &&
+                esp_http_client_is_complete_data_received(client)) {
+                response[n] = 0;
+                result = esp_http_client_get_status_code(client);
+            }
+        }
+    }
+    esp_http_client_cleanup(client);
+    if (result < 0) response[0] = 0;
+    return result;
+}
+} // namespace benchTLS

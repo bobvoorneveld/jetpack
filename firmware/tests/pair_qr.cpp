@@ -8,7 +8,8 @@ int esp_qrcode_get_size(int size) {return size;}
 bool esp_qrcode_get_module(int, int x,int y) {return x==1 && y==2;}
 int size=25, calls=0;
 void esp_qrcode_generate(esp_qrcode_config_t* c,const char* data) {
-  assert(!strcmp(data,"JP:09AF:ABCDEFGH2345"));
+  assert(!strcmp(data,"JP:09AF:ABCDEFGH"));
+  assert(strlen(data)==16);
   assert(c->max_qrcode_version==2 && c->qrcode_ecc_level==ESP_QRCODE_ECC_MED);
   c->display_func(size);
 }
@@ -21,9 +22,15 @@ struct Panel {
 } screenTFT;
 #include "../Jetpack/PairQR.h"
 int main() {
+  char payload[17]{};
+  assert(makePairQRPayload(payload,sizeof payload,"09AF","ABCDEFGH"));
+  assert(!strcmp(payload,"JP:09AF:ABCDEFGH"));
+  assert(strlen(payload)==16);
+  assert(!makePairQRPayload(payload,sizeof payload,"09AF","ABCDEFGH2345"));
+  assert(!makePairQRPayload(payload,sizeof payload,"09AG","ABCDEFGH"));
   for(size=21;size<=29;size+=4) {
     calls=0;
-    drawPairQR("PROV_JP09AF","ABCDEFGH2345");
+    drawPairQR("PROV_JP09AF","ABCDEFGH");
     if(calls!=(size<=25?2:0)) return puts("FAIL: missing or oversized pairing QR"),1;
   }
 }
