@@ -18,6 +18,11 @@ public:
   std::uint32_t bytes=0, accepted=0, ignored=0, errors=0;
   void ingest(char c, std::uint32_t now) {
     ++bytes;
+    if ((length_ || dropping_) && seenBytes_ && std::uint32_t(now-lastByte_)>=2000) {
+      ++errors;
+      length_=0;
+      dropping_=false;
+    }
     seenBytes_=true;
     lastByte_=now;
     if (dropping_) {

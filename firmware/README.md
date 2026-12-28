@@ -72,6 +72,8 @@ Use the existing ESP32-S3 prototype, not the compact custom-PCB proposal. Keep U
 
 Receiver UART1 uses 9600 baud, 8N1, RX GPIO4 and no TX pin on a freshly constructed UART. The GPS baud rate is an initial receiver assumption; a red power/status LED does not establish a working data link. Existing TFT remains DC9, CS10, MOSI11, CLK12, RST13. RGB GPIO48 is explicitly switched off and no longer pulsed.
 
+An incomplete NMEA frame expires after two seconds without another UART byte. A late newline cannot turn a frame buffered before the silence into a fresh GPS fix. The next `$` starts a new frame immediately, including when the millisecond clock wraps.
+
 Open `Jetpack/Jetpack.ino` in Arduino IDE; select **ESP32S3 Dev Module** and the existing USB-to-UART programming port. Compilation verified with `esp32:esp32:esp32s3`, Espressif core **4.0.0**, Adafruit GC9A01A **1.2.0**, GFX **2.0.1**, BusIO **1.17.4**. Existing packages were not changed. Default CLI board options were tested; this does not assert a GUI selection or physical upload.
 
 Serial Monitor: **115200 baud**. The heartbeat separates accepted GGA/RMC/GSV sentences, ignored unsupported frames with valid checksums, and errors (including malformed or out-of-sequence frames). No raw NMEA or coordinates are logged.
