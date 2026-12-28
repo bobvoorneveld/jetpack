@@ -17,6 +17,9 @@ map endpoints or announce production pairing. Work on owner-scoped storage,
 sync/rebuild, device permissions and real pairing remains in #20–22, #28–30, #36
 and #42. A restored foreign-key constraint is not proof of API account isolation.
 
+For a future hosted pairing candidate, also require §7. The rehearsal in §6
+covers 001–004 only; it is not evidence for migration 005 or the P4 gateway.
+
 The rehearsal below used read-only, unpublished migration inputs from the
 `feat/35-api` worktree, whose HEAD was
 `ecbe4d3bc9868b6d17c03103ce2624039db94461`. These files were staged, not part of
@@ -140,11 +143,12 @@ Revoking PUBLIC access can affect other applications on a shared database: use a
 -- Database owner, on a dedicated database only:
 REVOKE ALL ON DATABASE jetpack FROM PUBLIC;
 GRANT CONNECT ON DATABASE jetpack TO jetpack_migrator, jetpack_api;
+-- As the owner of the public schema, not the table migrator:
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 GRANT USAGE, CREATE ON SCHEMA public TO jetpack_migrator;
+GRANT USAGE ON SCHEMA public TO jetpack_api;
 
 -- Object owner, after migrations 001–004:
-GRANT USAGE ON SCHEMA public TO jetpack_api;
 GRANT SELECT ON public.sessions, public.email_credentials, public.passkeys TO jetpack_api;
 GRANT INSERT (token_digest, user_id, expires_at), UPDATE (revoked_at)
   ON public.sessions TO jetpack_api;
@@ -390,3 +394,62 @@ and network policy, encrypted retained-backup recovery, persistence across host
 restart, old/new-binary rollback compatibility, real application-role login,
 owner-scoped private APIs and maintainer approval. Disposable tmpfs restore success
 alone does not complete #50 and does not authorize staging or private-data exposure.
+
+## 7. Hosted pairing increment (#28/#50) — proposed, not rehearsed
+
+Keep pairing closed until one reviewed, merged candidate includes the P4 API
+and migration (#28), matching same-origin gateway (#50) and hosted approval UI
+(#42). Test and switch them together. Neither the simulated UI nor a passkey-only
+gateway is a compatible substitute. Verify the device protocol separately with
+matching firmware; enrollment grants no sync access.
+
+### Upgrade an existing 004 database in place
+
+Follow §2 with writers stopped and verified history through 004. Preserve users,
+password hashes, passkeys, sessions and device references. Do not rebuild, reseed,
+reset credentials or replay 001–004. Compare 005 against the approved release
+checksum and confirm it is unapplied. Run once as the migration owner and record
+the result before proceeding; stop on ambiguous completion.
+
+```sh
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f "$RELEASE/apps/api/infra/migrations/005_pairing.sql"
+```
+
+Keep the §2 application grants. As object owner add only these privileges for
+the non-owner application role (example name); verify effective grants after
+upgrade and restore. Keep `READ COMMITTED` isolation.
+
+```sql
+GRANT SELECT, INSERT, UPDATE (state, code, secret_digest, account, approval, nonce, comparison, accepted, failures)
+    ON public.pairing TO jetpack_api;
+GRANT SELECT, INSERT, DELETE ON public.pairing_attempts TO jetpack_api;
+GRANT SELECT, INSERT (user_id, public_key, name, model), UPDATE (revoked_at) ON public.devices TO jetpack_api;
+```
+
+Rehearse on a populated synthetic 004 database and repeat §5 recovery with 005.
+Verify existing password and passkey logins retain their UUIDs. Legacy devices
+without verified keys must retain their foreign keys but not appear as P4
+enrollments. Unlike §6, scoped device insertion is now required; verify owner/key
+rewrites, device deletion, user provisioning and DDL still fail.
+
+### Runtime and gateway acceptance
+
+- Before startup verify the service environment loads `libargon2.so.1` and
+  `libsodium.so.23` (`libsodium23`, version 1.0.18 or newer with that ABI).
+  Retain the passkey bundle, verifier, trusted CA and exact auth origin from §§1–3.
+- Use the reviewed `infra/staging/gateway.conf.in` with a loopback-only backend.
+  Allow only the specified methods and callers under `/v1/pairings` and
+  `/v1/devices`. Overwrite `X-Real-IP` with one trusted client address. Reject
+  mixed credentials. Preserve browser session, `X-Jetpack-Account` from `/v1/me`,
+  CSRF and mutation Origin checks. Creation is anonymous; allow `Authorization:
+  Pairing …` only for device status, confirmation and cancellation. Never log
+  request paths, queries, headers, bodies, client addresses or SQL parameters.
+- Never expose `POST /internal/pairing/invalid`. For local 401 rejections with
+  nonempty Authorization, send only the trusted client IP and an empty body to
+  that internal endpoint. Do not count upstream 401s twice. Through actual TLS
+  nginx, API and disposable PostgreSQL, mix gateway rejects and wrong device
+  secrets; require one shared budget, `429` and `Retry-After`.
+- Exercise explicit approval, device confirmation, enrollment receipt, inventory,
+  cross-account denial and revocation including linked sessions. On failure keep
+  traffic closed; roll back gateway, API and web together only after proving
+  compatibility with 005. Do not drop pairing data or resurrect revoked devices.
