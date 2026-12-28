@@ -30,7 +30,7 @@
 		A00000000000000000000015 /* nl.lproj in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000013 /* nl.lproj */; };
 		ABB883CA3596C4EFE38F62D0 /* OutlineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26F31A925C2FC99D8F06930E /* OutlineTests.swift */; };
 		B6F27038E7C2265959DCD658 /* PositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D3443AA06267313CEF6379 /* PositionTests.swift */; };
-		D36C81FF9FAF2B132953F582 /* Recorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = D846536A0FE133CD336C3E81 /* Recorder.swift */; };
+		D36C81FF9FAF2B132953F582 /* MapModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D846536A0FE133CD336C3E81 /* MapModel.swift */; };
 		DB4FBB7A184C4F1C7D784EFD /* WiFiSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79B9D9E4DFC8E515DA8E6EE /* WiFiSetup.swift */; };
 		E6D54D8298A352E17F4A9208 /* WiFiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6815ADE89CA1AA1F119F00F6 /* WiFiTests.swift */; };
 		E759964675F9214AE036E328 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7B8FCD66E1AD564563495C32 /* Foundation.framework */; };
@@ -78,7 +78,7 @@
 		AE5F40A8EBD8531F5913D401 /* MissionStore.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MissionStore.swift; sourceTree = "<group>"; };
 		B1F2800AE170CAD293A4739F /* DiscoveryTarget.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DiscoveryTarget.swift; sourceTree = "<group>"; };
 		BECABBF157AC3FAD6E3BC868 /* ResetTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ResetTests.swift; sourceTree = "<group>"; };
-		D846536A0FE133CD336C3E81 /* Recorder.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Recorder.swift; sourceTree = "<group>"; };
+		D846536A0FE133CD336C3E81 /* MapModel.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MapModel.swift; sourceTree = "<group>"; };
 		DBA700D497F776C49C2B30ED /* GridTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GridTests.swift; sourceTree = "<group>"; };
 		E2E4F8148AF0790E7A0E5A00 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		FB4AA436BF4EEFCCE56FA059 /* WiFiFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiFlow.swift; sourceTree = "<group>"; };
@@ -157,15 +157,6 @@
 			name = Frameworks;
 			sourceTree = "<group>";
 		};
-		5C6E49D719CABE6D0EBDD2C4 /* Recording */ = {
-			isa = PBXGroup;
-			children = (
-				D846536A0FE133CD336C3E81 /* Recorder.swift */,
-			);
-			name = Recording;
-			path = Recording;
-			sourceTree = "<group>";
-		};
 		6AE7D16701AC1FE54D466766 /* LocationTests */ = {
 			isa = PBXGroup;
 			children = (
@@ -215,7 +206,6 @@
 			children = (
 				D8998B2282DFE437B552C170 /* Explore */,
 				C104ABF38A1899966C54BFC8 /* Map */,
-				5C6E49D719CABE6D0EBDD2C4 /* Recording */,
 			);
 			name = Features;
 			path = Features;
@@ -266,6 +256,7 @@
 		C104ABF38A1899966C54BFC8 /* Map */ = {
 			isa = PBXGroup;
 			children = (
+				D846536A0FE133CD336C3E81 /* MapModel.swift */,
 				0C841D92FAE7DA4A16B8FB2E /* WorldMap.swift */,
 				999F9DF5859D4A7BE5FF6A2F /* Delta.swift */,
 				AB8D20E56271E3590D1DDE0C /* MapTheme.swift */,
@@ -444,7 +435,7 @@
 				A0000000000000000000000F /* Grid.swift in Sources */,
 				A00000000000000000000010 /* Jetpack.swift in Sources */,
 				4E697DA734C169C527780621 /* MissionStore.swift in Sources */,
-				D36C81FF9FAF2B132953F582 /* Recorder.swift in Sources */,
+				D36C81FF9FAF2B132953F582 /* MapModel.swift in Sources */,
 				518FB669AC604FFE44F5F65F /* Explore.swift in Sources */,
 				67B436EDA296B18FC01A0DE1 /* WorldMap.swift in Sources */,
 				18AC9CD73C4CE8E800DD81B2 /* VisibleGrid.swift in Sources */,
@@ -534,11 +525,11 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 19;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your location and records active Missions in the background until you pause or stop.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your position on the map while the app is open.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jetpack.bobvoorneveld.nl;
@@ -554,10 +545,10 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 19;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
-				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your location and records active Missions in the background until you pause or stop.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your position on the map while the app is open.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = jetpack.bobvoorneveld.nl;

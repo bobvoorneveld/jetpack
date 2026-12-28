@@ -1,6 +1,8 @@
 # Jetpack iPhone companion
 
-The bike computer is the intended recorder. The app displays the private map and manages the device. Existing phone recordings must remain readable when the legacy recording controls are removed ([#68](https://github.com/bobvoorneveld/jetpack/issues/68)). Do not delete the app or its local data as part of an upgrade test.
+The bike computer records routes. The iPhone app reads the private map and manages the device. It does not record GPS routes. Location access is limited to showing the current position while the app is open.
+
+Upgrades keep existing Missions recorded by older app versions readable on the map ([#68](https://github.com/bobvoorneveld/jetpack/issues/68)). Do not delete the app or its local data during an upgrade test. Confirm that the old trail, Sparks and Sectors still appear, then check that backgrounding the app removes the live position and does not extend the stored Mission.
 
 ## Verify on macOS
 
@@ -10,7 +12,7 @@ From `apps/ios`, run `swift test -j 2` for the package tests. These do not build
 
 Use the [round display firmware](../../firmware/README.md), not the separate GPS or Wi-Fi experiments. Connect over Bluetooth, choose a timestamped synthetic GPX in Files, wait for the transfer confirmation, then select **Geladen route afspelen** in the Dutch UI. **Start simulatie** is a different action. The transfer uses Bluetooth, not Wi-Fi, and is limited to the first 10 km. Check pause, resume, stop and the end state on the device. Never publish tracks, pairing codes or diagnostic screenshots.
 
-Bluetooth access, Wi-Fi association and account enrollment are separate. A successful replay does not verify Mission recording, server upload or account ownership. See [the contributor guide](../../AGENTS.md) for handoff requirements.
+Bluetooth access, Wi-Fi association and account enrollment are separate. A successful replay does not verify bike recording, server upload or account ownership. See [the contributor guide](../../AGENTS.md) for handoff requirements.
 
 ## Local trust restart
 

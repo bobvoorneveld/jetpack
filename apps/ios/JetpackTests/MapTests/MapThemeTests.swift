@@ -13,9 +13,9 @@ import Testing
   defaults.set(LayerMode.sectors.rawValue, forKey: "mapLayers")
   defaults.set(MapTheme.standard.rawValue, forKey: "mapTheme")
 
-  let recorder = Recorder(
+  let model = MapModel(
     file: FileManager.default.temporaryDirectory.appendingPathComponent("ExploreTests-\(UUID())"))
-  let explore = Explore(recorder: recorder, defaults: defaults)
+  let explore = Explore(map: model, defaults: defaults)
   let map: WorldMap = explore.mapContent(forLegacyInstrument: instrument)
 
   #expect(map.layers == .sectors)

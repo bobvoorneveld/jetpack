@@ -1,1 +1,1 @@
-"NSLocationWhenInUseUsageDescription" = "Jetpack shows your location on the map. An active Mission also records your route in the background until you pause or stop.";
+"NSLocationWhenInUseUsageDescription" = "Jetpack shows your position on the map while the app is open.";

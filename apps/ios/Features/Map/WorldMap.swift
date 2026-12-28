@@ -14,7 +14,7 @@ struct SectorStyle {
 }
 
 struct WorldMap: View {
-  @ObservedObject var rec: Recorder
+  @ObservedObject var model: MapModel
   let layers: LayerMode
   let theme: MapTheme
   @State private var camera: MapCameraPosition = .automatic
@@ -23,7 +23,7 @@ struct WorldMap: View {
   private let sparkGrid = Grid(factor: 8)
   private let sectorGrid = Grid(factor: 1)
   private var focus: CLLocationCoordinate2D {
-    rec.position?.coordinate ?? rec.last?.coordinate
+    model.position?.coordinate ?? model.last?.coordinate
       ?? .init(latitude: 53.21938073, longitude: 6.56821468)
   }
   private func border(_ cell: Cell, on grid: Grid) -> [CLLocationCoordinate2D] {
@@ -43,8 +43,8 @@ struct WorldMap: View {
   @MapContentBuilder private var gridContent: some MapContent {
     if layers != .sectors {
       ForEach(visible.sparks, id: \.self) { cell in
-        let seen = rec.sparks.contains(cell)
-        let fresh = rec.newSparks.contains(cell)
+        let seen = model.sparks.contains(cell)
+        let fresh = model.newSparks.contains(cell)
         let base = theme == .nightFlight ? Color(red: 0.19, green: 0.93, blue: 0.82) : Color.teal
         let color = fresh ? Color(red: 0.69, green: 0.99, blue: 0.18) : base
         MapPolygon(coordinates: border(cell, on: sparkGrid))
@@ -54,8 +54,8 @@ struct WorldMap: View {
     }
     if layers != .sparks {
       ForEach(visible.sectors, id: \.self) { cell in
-        let seen = rec.sectors.contains(cell)
-        let fresh = rec.newSectors.contains(cell)
+        let seen = model.sectors.contains(cell)
+        let fresh = model.newSectors.contains(cell)
         let gold =
           theme == .nightFlight
           ? Color(red: 1, green: 0.83, blue: 0.12) : Color(red: 0.94, green: 0.57, blue: 0)
@@ -76,9 +76,9 @@ struct WorldMap: View {
   var body: some View {
     Map(position: $camera, interactionModes: [.pan, .zoom]) {
       gridContent.mapOverlayLevel(level: .aboveLabels)
-      ForEach(rec.trail.indices, id: \.self) { i in
-        if rec.trail[i].count > 1 {
-          MapPolyline(coordinates: rec.trail[i])
+      ForEach(model.trail.indices, id: \.self) { i in
+        if model.trail[i].count > 1 {
+          MapPolyline(coordinates: model.trail[i])
             .stroke(
               theme.trailColor,
               style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round)
@@ -86,20 +86,20 @@ struct WorldMap: View {
             .mapOverlayLevel(level: .aboveLabels)
         }
       }
-      if rec.position != nil {
-        Annotation("GPS", coordinate: focus) { Delta(heading: rec.heading) }.annotationTitles(
+      if model.position != nil {
+        Annotation("GPS", coordinate: focus) { Delta(heading: model.heading) }.annotationTitles(
           .hidden)
       } else {
         Marker(
-          rec.last == nil
+          model.last == nil
             ? LocalizedStringKey("Martinitoren") : LocalizedStringKey("Last location"),
           coordinate: focus
         ).tint(.orange)
       }
     }
     .mapStyle(theme.style)
-    .onChange(of: rec.sectors, initial: true) {
-      outline = SectorOutline.exterior(rec.sectors).map {
+    .onChange(of: model.sectors, initial: true) {
+      outline = SectorOutline.exterior(model.sectors).map {
         MKMapPoint(x: $0.x * MKMapSize.world.width, y: $0.y * MKMapSize.world.height).coordinate
       }
     }
@@ -124,7 +124,7 @@ struct WorldMap: View {
       }
     }
     .onAppear { center() }.onChange(of: layers) { center() }
-    .onChange(of: rec.position?.timestamp) { if !camera.positionedByUser { center() } }
-    .onChange(of: rec.last?.time) { if rec.last == nil { center() } }
+    .onChange(of: model.position?.timestamp) { if !camera.positionedByUser { center() } }
+    .onChange(of: model.last?.time) { if model.last == nil { center() } }
   }
 }

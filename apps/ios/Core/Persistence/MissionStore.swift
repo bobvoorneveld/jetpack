@@ -22,16 +22,6 @@ struct MissionStore {
     }
   }
 
-  func append(_ sample: Sample) throws {
-    var line = try JSONEncoder().encode(sample)
-    line.append(10)
-    guard exists else { return try line.write(to: file, options: .atomic) }
-    let handle = try FileHandle(forWritingTo: file)
-    defer { try? handle.close() }
-    try handle.seekToEnd()
-    try handle.write(contentsOf: line)
-  }
-
   func clear() throws {
     if exists { try FileManager.default.removeItem(at: file) }
   }

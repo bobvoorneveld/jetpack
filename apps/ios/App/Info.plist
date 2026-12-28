@@ -3,7 +3,6 @@
 <plist version="1.0"><dict>
   <key>NSCameraUsageDescription</key><string>Scan the pairing code on your Jetpack display.</string>
   <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to Jetpack to configure Wi-Fi and control the simulator.</string>
-  <key>UIBackgroundModes</key><array><string>location</string></array>
   <key>UILaunchScreen</key>
   <dict>
     <key>UIColorName</key><string>Space</string>

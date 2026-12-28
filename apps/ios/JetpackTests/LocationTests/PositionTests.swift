@@ -6,100 +6,79 @@ import Testing
 
 @MainActor struct PositionTests {
   let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
   func fix(_ accuracy: Double = 10, age: Double = 0, longitude: Double = 6.57) -> CLLocation {
     CLLocation(
       coordinate: .init(latitude: 53.22, longitude: longitude), altitude: 0,
       horizontalAccuracy: accuracy, verticalAccuracy: 10, timestamp: Date().addingTimeInterval(-age)
     )
   }
-  @Test func foregroundPreviewAndPausedPreviewNeverRecord() {
-    let recorder = Recorder(file: file)
-    recorder.setForeground(true, authorization: .authorizedAlways)
-    #expect(recorder.wantsLocation)
-    recorder.stop(paused: true)
-    #expect(recorder.wantsLocation)
-    recorder.locationManager(CLLocationManager(), didUpdateLocations: [fix(90)])
-    #expect(recorder.position?.horizontalAccuracy == 90 && recorder.last == nil)
-    recorder.setForeground(false, authorization: .authorizedAlways)
-    #expect(!recorder.wantsLocation && recorder.position == nil)
-    recorder.setForeground(true, authorization: .denied)
-    #expect(!recorder.wantsLocation)
-  }
-  @Test func backgroundRecordingOnlyDuringAnActiveMission() throws {
-    let recorder = Recorder(file: file)
-    defer {
-      recorder.stop()
-      recorder.resetWorld()
+
+  func write(_ samples: [Sample]) throws {
+    let data = try samples.reduce(into: Data()) { result, sample in
+      result.append(try JSONEncoder().encode(sample))
+      result.append(10)
     }
-    recorder.setForeground(true, authorization: .authorizedAlways)
-    recorder.start()
-    recorder.setForeground(false, authorization: .authorizedAlways)
-    #expect(recorder.phase == .active && recorder.wantsLocation)
-    recorder.locationManager(CLLocationManager(), didUpdateLocations: [fix()])
-    #expect(try MissionStore(file: file).load().count == 1)
-    recorder.stop(paused: true)
-    #expect(!recorder.wantsLocation)
-    recorder.locationManager(CLLocationManager(), didUpdateLocations: [fix()])
-    #expect(try MissionStore(file: file).load().count == 1)
+    try data.write(to: file)
   }
-  @Test func highlightsOnlyFirstVisitsAcrossPauseStopAndReload() throws {
-    let rec = Recorder(file: file)
-    defer {
-      rec.stop()
-      rec.resetWorld()
-    }
-    let manager = CLLocationManager()
-    rec.setForeground(true, authorization: .authorizedAlways)
-    rec.start()
-    rec.locationManager(manager, didUpdateLocations: [fix()])
-    #expect(!rec.newSparks.isEmpty && !rec.newSectors.isEmpty)
-    let previous = rec.sparks
-    rec.stop()
-    rec.start()
-    rec.locationManager(manager, didUpdateLocations: [fix()])
-    #expect(rec.newSparks.isEmpty && rec.newSectors.isEmpty)
-    rec.stop(paused: true)
-    rec.start()
-    rec.locationManager(manager, didUpdateLocations: [fix(longitude: 6.62)])
-    rec.stop()
-    let restored = Recorder(file: file)
-    #expect(restored.newSparks == restored.sparks.subtracting(previous))
-    #expect(restored.newSparks.count == 1 && restored.newSectors.count == 1)
-    restored.resetWorld()
-    #expect(restored.newSparks.isEmpty && restored.newSectors.isEmpty)
+
+  @Test func locationUpdatesRunOnlyWhileTheMapIsForegrounded() {
+    let model = MapModel(file: file)
+    model.setForeground(true, authorization: .authorizedAlways)
+    #expect(model.wantsLocation)
+    model.locationManager(CLLocationManager(), didUpdateLocations: [fix(90)])
+    #expect(model.position?.horizontalAccuracy == 90 && model.last == nil)
+    model.setForeground(false, authorization: .authorizedAlways)
+    #expect(!model.wantsLocation && model.position == nil)
+    model.setForeground(true, authorization: .denied)
+    #expect(!model.wantsLocation)
   }
-  @Test func trailIncludesOnlyCurrentMissionAndNeverBridgesPauses() {
-    let rec = Recorder(file: file)
-    defer {
-      rec.stop()
-      rec.resetWorld()
-    }
-    let manager = CLLocationManager()
-    rec.setForeground(true, authorization: .authorizedAlways)
-    rec.start()
-    rec.locationManager(manager, didUpdateLocations: [fix(), fix(longitude: 6.571)])
-    rec.stop(paused: true)
-    rec.start()
-    rec.locationManager(manager, didUpdateLocations: [fix(longitude: 6.59), fix(longitude: 6.591)])
-    rec.stop()
-    #expect(rec.trail.map { $0.count } == [2, 2])
-    #expect(Recorder(file: file).trail.map { $0.count } == [2, 2])
-    rec.start()
-    #expect(rec.trail.isEmpty)
+
+  @Test func phoneLocationUpdatesNeverExtendAnExistingMission() throws {
+    let existing = Sample(
+      lat: 53.21938, lon: 6.56821, time: Date().addingTimeInterval(-60), segment: UUID(),
+      mission: UUID())
+    try write([existing])
+    let before = try Data(contentsOf: file)
+    let model = MapModel(file: file)
+    model.setForeground(true, authorization: .authorizedAlways)
+    model.locationManager(CLLocationManager(), didUpdateLocations: [fix()])
+    model.setForeground(false, authorization: .authorizedAlways)
+    model.locationManager(CLLocationManager(), didUpdateLocations: [fix(longitude: 6.59)])
+    #expect(model.position == nil)
+    #expect(try Data(contentsOf: file) == before)
+    #expect(model.last?.time == existing.time)
   }
+
+  @Test func readsExistingMissionsWithoutBridgingTheirSegments() throws {
+    let mission = UUID()
+    let firstSegment = UUID()
+    let secondSegment = UUID()
+    try write([
+      Sample(lat: 53.22, lon: 6.57, time: Date(), segment: firstSegment, mission: mission),
+      Sample(lat: 53.22, lon: 6.571, time: Date(), segment: firstSegment, mission: mission),
+      Sample(lat: 53.22, lon: 6.59, time: Date(), segment: secondSegment, mission: mission),
+      Sample(lat: 53.22, lon: 6.591, time: Date(), segment: secondSegment, mission: mission),
+    ])
+    let model = MapModel(file: file)
+    #expect(model.trail.map(\.count) == [2, 2])
+    #expect(!model.sparks.isEmpty && !model.sectors.isEmpty)
+  }
+
   @Test func ignoresStaleAndInvalidPositions() {
-    let recorder = Recorder(file: file)
-    recorder.locationManager(CLLocationManager(), didUpdateLocations: [fix(age: 120), fix(-1)])
-    #expect(recorder.position == nil)
+    let model = MapModel(file: file)
+    model.setForeground(true, authorization: .authorizedAlways)
+    model.locationManager(CLLocationManager(), didUpdateLocations: [fix(age: 120), fix(-1)])
+    #expect(model.position == nil)
   }
-  @Test func displaysPositionBeforeStartingWithoutRecording() {
-    let recorder = Recorder(file: file)
+
+  @Test func displaysForegroundPositionWithoutChangingThePrivateMap() {
+    let model = MapModel(file: file)
+    model.setForeground(true, authorization: .authorizedAlways)
     let point = fix()
-    recorder.locationManager(CLLocationManager(), didUpdateLocations: [point])
-    #expect(
-      recorder.position?.coordinate.longitude == point.coordinate.longitude,
-      "A live position should be available before Start Mission")
-    #expect(recorder.last == nil && recorder.sparks.isEmpty && recorder.sectors.isEmpty)
+    model.locationManager(CLLocationManager(), didUpdateLocations: [point])
+    #expect(model.position?.coordinate.longitude == point.coordinate.longitude)
+    #expect(model.last == nil && model.sparks.isEmpty && model.sectors.isEmpty)
     #expect(!FileManager.default.fileExists(atPath: file.path))
   }
 }
