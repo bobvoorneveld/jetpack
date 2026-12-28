@@ -15,7 +15,7 @@ Imagine recording a bike ride. You press Start, take a detour, pause for a ferry
 | Try the dashboard | [Vue and TypeScript web app](apps/web/README.md) — synthetic Missions and devices |
 | Understand accounts | [Swift Hummingbird API](apps/api/README.md) — PostgreSQL, email login and passkeys |
 | Explore the electronics | [GPS parser](firmware/gps/README.md) and [Wi-Fi bench](firmware/wifi/README.md) — separate experiments, not a combined release |
-| Follow the prototypes | [iPhone app](https://github.com/bobvoorneveld/jetpack/pull/64) and [ESP32-S3 with round display](https://github.com/bobvoorneveld/jetpack/pull/63) — review branches, not part of this main snapshot |
+| Follow the prototypes | [iPhone companion](https://github.com/bobvoorneveld/jetpack/pull/71) and [ESP32-S3 replay](https://github.com/bobvoorneveld/jetpack/pull/70) — check the PRs for availability on your branch |
 | Understand device ownership | [Pairing specification and model](docs/pairing/README.md) — not a live enrollment service |
 
 ### A first test without hardware or an account
@@ -44,15 +44,15 @@ One Sector has the projected area of 64 Sparks. This is an area ratio, not a nes
 3. On the selected layer, aim at the nearest point on the boundary of an unexplored cell. Measure distance to that same point, even when it is behind you. This is a bearing, not a route.
 4. Jetpack Lite is designed to record offline using its own GPS. The planned phone controls start three independent actions over Bluetooth: link the device, upload Missions or fetch the latest map. The device uses Wi-Fi to talk to the hosted service. Keep local tracks until the server confirms receipt. Retrying must not duplicate a trip.
 
-## First field test
+## Planned field test (requires durable offline recording)
 
 Walk a block offline. Cross a Spark between fixes, pause, move and resume. Check that the Spark counts but the jump during the pause does not. Restart offline and check the map. Once sync is available, upload twice and compare both layers with the server.
 
 ## Architecture and contributions
 
-The iPhone app can be used without the bike computer. Both are intended to share one managed service. The server will keep original tracks and rebuild the private map; the bike computer will not need to download your track history.
+The bike computer is the intended sole recorder of new Missions. The iPhone is a companion for viewing the map, managing the device and initiating sync. [Retiring the prototype phone recorder](https://github.com/bobvoorneveld/jetpack/issues/68) must preserve existing Missions. Playing a GPX sample on the device is a test, not a Mission or proof of durable recording. The managed service will keep original tracks and rebuild the private map; the bike computer will not need to download your track history.
 
-Read the [contributor guide](AGENTS.md) and [verification guide](docs/verification.md) before making changes.
+Read the [contributor guide](AGENTS.md) and [verification guide](https://github.com/bobvoorneveld/jetpack/blob/main/docs/verification.md) before making changes.
 
 Use English for code, commits, issues and documentation. English is the app’s source language, with Dutch localization. Test all clients with the same synthetic traces, especially corners, edges, pauses and overlapping trips. Never commit personal location data or credentials.
 
