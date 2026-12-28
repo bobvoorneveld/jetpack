@@ -8,7 +8,7 @@ const error = ref("");
 let account = new AbortController();
 let accountId: string | undefined;
 let sessionCheck: AbortController | undefined;
-let pairingCheck: AbortController | undefined;
+let pairingChecks = new AbortController();
 let checkingInitialSession = true;
 function post(
   action: string,
@@ -40,12 +40,12 @@ function clearSession() {
   emit("session", false);
 }
 async function restore(lifetime?: AbortSignal) {
-  // A new session check supersedes pairing verification, never the reverse:
-  // cancelling a lookup must not discard a pending focus/visibility check.
-  pairingCheck?.abort();
-  const check = new AbortController();
-  if (lifetime) pairingCheck = check;
-  else {
+  // Inventory and pairing may verify concurrently. Only a new session
+  // check supersedes both; neither may cancel a focus/visibility check.
+  const check = lifetime ? pairingChecks : new AbortController();
+  if (!lifetime) {
+    pairingChecks.abort();
+    pairingChecks = new AbortController();
     sessionCheck?.abort();
     sessionCheck = check;
   }
@@ -83,7 +83,6 @@ async function restore(lifetime?: AbortSignal) {
     clearSession();
     error.value = "Could not check your session.";
   } finally {
-    if (pairingCheck === check) pairingCheck = undefined;
     if (sessionCheck === check) {
       sessionCheck = undefined;
       if (checkingInitialSession) busy.value = false;
@@ -96,9 +95,13 @@ async function verify(lifetime: AbortSignal) {
   const { signal } = account;
   if (!signedIn.value || !(await restore(lifetime))) throw Error();
   signal.throwIfAborted();
-  return signal;
+  return binding();
 }
-defineExpose({ verify, invalidate: clearSession });
+function binding() {
+  if (!signedIn.value || !accountId) throw Error();
+  return { signal: account.signal, id: accountId };
+}
+defineExpose({ verify, binding, invalidate: clearSession });
 function recheck() {
   // Authenticator/password-manager focus can return before a guest's login
   // completes. There is no old signed-in session to invalidate in that case.

@@ -114,6 +114,7 @@ async function staging(t, session = false) {
   const origin = "https://jetpack.test";
   const posts = [];
   const replies = [];
+  const inventory = { requests: [], reply: { json: { devices: [] } } };
   await page.route("**/*", (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -129,6 +130,14 @@ async function staging(t, session = false) {
           : { status: 401 },
       );
     }
+    if (url.pathname === "/v1/devices") {
+      const headers = request.headers();
+      inventory.requests.push([
+        request.method(), url.search, headers["x-jetpack-csrf"],
+        headers["x-jetpack-account"], headers.authorization,
+      ]);
+      return route.fulfill(inventory.reply);
+    }
     if (url.pathname === "/universe.json")
       return route.fulfill({
         path: new URL("../private/universe.json", import.meta.url).pathname,
@@ -140,6 +149,7 @@ async function staging(t, session = false) {
       headers["x-jetpack-csrf"],
       headers["content-type"],
       request.postDataJSON(),
+      ...(url.pathname.startsWith("/v1/auth/") ? [] : [headers["x-jetpack-account"]]),
     ]);
     const reply = replies.shift() ?? { status: 500 };
     if (reply.status === 204 && ["/v1/auth/login", "/v1/auth/passkey/login/verify"].includes(url.pathname)) session = true;
@@ -149,7 +159,7 @@ async function staging(t, session = false) {
   await page.goto(origin);
   if (session) await page.locator(".field").waitFor();
   const button = (name) => page.getByRole("button", { name, exact: true });
-  return { page, button, posts, replies };
+  return { page, button, posts, replies, inventory };
 }
 const post = (action, body) => [
   "POST",
@@ -807,6 +817,163 @@ test("rejected assertion never reloads private demo", async (t) => {
 
 const id = Buffer.alloc(16, 1).toString("base64");
 const fingerprint = Buffer.alloc(32, 2).toString("base64");
+const owned = { deviceId: "fixture-device", fingerprint, name: "My explorer", model: "Lite" };
+const inventoryRequest = (account = "fixture-user") => ["GET", "", "1", account, undefined];
+
+test("account inventory is separate from demo filters and fails closed", async (t) => {
+  const { page, button, inventory } = await staging(t, true);
+  await button("Devices").click();
+  const list = page.getByRole("region", { name: "Account devices" });
+  await list.getByText("No paired devices.").waitFor();
+  assert.deepEqual(inventory.requests, [inventoryRequest()]);
+  inventory.reply = { json: { devices: [owned] } };
+  await button("Refresh devices").click();
+  await list.getByText(owned.name).waitFor();
+  assert.match(await list.innerText(), /Lite/);
+  assert.ok((await list.innerText()).includes(fingerprint));
+  assert.equal(await button(owned.name).count(), 0);
+  for (const reply of [
+    { status: 403 },
+    { json: { devices: [owned, owned] } },
+    { json: { devices: [{ ...owned, fingerprint: "short" }] } },
+    { contentType: "application/json", body: `{"devices":[],"devices":[${JSON.stringify(owned)}]}` },
+  ]) {
+    inventory.reply = reply;
+    const response = page.waitForResponse("**/v1/devices");
+    await button("Refresh devices").click();
+    await response;
+    await list.getByRole("alert").waitFor();
+    assert.doesNotMatch(await list.innerText(), /My explorer|No paired devices/);
+  }
+  inventory.reply = { status: 401 };
+  await button("Refresh devices").click();
+  await button("Sign in").waitFor();
+  assert.equal(await page.locator("aside").count(), 0);
+});
+
+test("account inventory ignores late responses after account replacement", async (t) => {
+  const { page, button, inventory } = await staging(t, true);
+  inventory.reply = { json: { devices: [owned] } };
+  await holdResponse(page, "/v1/devices");
+  await button("Devices").click();
+  await page.waitForFunction(() => window.__release !== undefined);
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await button("Canal loop").waitFor();
+  inventory.reply = { json: { devices: [] } };
+  await button("Devices").click();
+  await page.getByText("No paired devices.").waitFor();
+  assert.ok(await releaseResponse(page));
+  assert.deepEqual(inventory.requests, [inventoryRequest(), inventoryRequest("replacement")]);
+  assert.doesNotMatch(await page.innerText("aside"), /My explorer/);
+});
+
+for (const reconcile of [false, true]) {
+  test(`inventory rechecks the cookie without focus before ${reconcile ? "reconciliation" : "display"}`, async (t) => {
+    const { page, button, inventory, posts, replies, expiresAt } = reconcile
+      ? await waiting(t) : await staging(t, true);
+    if (reconcile) {
+      replies.push({ json: { state: "confirmed", expiresAt } }, { status: 504 });
+      await page.clock.fastForward(5000);
+      await button("Finish pairing").waitFor();
+    }
+    inventory.reply = { json: { devices: [owned] } };
+    await holdResponse(page, "/v1/devices");
+    await button(reconcile ? "Finish pairing" : "Devices").click();
+    await page.waitForFunction(() => window.__release !== undefined);
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+    await releaseResponse(page);
+    await page.waitForFunction(() => /Canal loop|My explorer|Device paired/.test(document.body.innerText));
+    assert.doesNotMatch(await page.innerText("body"), /My explorer|Device paired/);
+    await button("Canal loop").waitFor();
+    assert.equal(posts.filter(([, path]) => path === "/v1/devices/pair").length, reconcile ? 1 : 0);
+  });
+}
+
+for (const scenario of ["lost", "timeout", "other fingerprint", "account changed", "gateway 504"]) {
+  test(`P4 reconciles enrollment once against account inventory: ${scenario}`, async (t) => {
+    const { page, button, replies, expiresAt, inventory } = await waiting(t);
+    replies.push({ json: { state: "confirmed", expiresAt } });
+    if (scenario !== "lost") replies.push({ status: 504 });
+    await page.clock.fastForward(5000);
+    await button("Finish pairing").waitFor();
+    const device = scenario === "other fingerprint"
+      ? { ...owned, fingerprint: Buffer.alloc(32, 3).toString("base64") }
+      : owned;
+    inventory.reply = { json: { devices: [device] } };
+    if (scenario === "timeout") await holdResponse(page, "/v1/devices/pair");
+    if (scenario === "account changed") await holdResponse(page, "/v1/devices");
+    if (scenario === "lost")
+      await page.route("**/v1/devices/pair", (route) => route.abort(), { times: 1 });
+    let submissions = 0;
+    page.on("request", (request) => {
+      if (request.url().endsWith("/v1/devices/pair")) submissions++;
+    });
+    await button("Finish pairing").click();
+    if (scenario === "timeout") {
+      await page.waitForFunction(() => window.__release !== undefined);
+      await page.clock.fastForward(16000);
+      assert.ok(await releaseResponse(page));
+    }
+    if (scenario === "account changed") {
+      await page.waitForFunction(() => window.__release !== undefined);
+      await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await button("Canal loop").waitFor();
+      assert.ok(await releaseResponse(page));
+      assert.doesNotMatch(await page.innerText("body"), /Device paired|My explorer/);
+    } else if (scenario === "other fingerprint") {
+      await page.getByText(/could not be verified/).waitFor();
+      assert.doesNotMatch(await page.innerText("aside"), /Device paired/);
+    } else {
+      await page.getByText("Device paired", { exact: true }).waitFor();
+      await button("Close").click();
+      await page.getByText(owned.name).waitFor();
+    }
+    assert.deepEqual(inventory.requests, [inventoryRequest(), inventoryRequest()]);
+    assert.equal(submissions, 1);
+  });
+}
+
+for (const status of [401, 409, 410, 503, 504]) {
+  test(`P4 treats HTTP ${status} before local expiry on enrollment`, async (t) => {
+    const { page, button, posts, replies, expiresAt, inventory } = await waiting(t);
+    replies.push({ json: { state: "confirmed", expiresAt } }, { status });
+    await page.clock.fastForward(5000);
+    await button("Finish pairing").waitFor();
+    inventory.reply = { json: { devices: [owned] } };
+    await holdResponse(page, "/v1/devices/pair");
+    await button("Finish pairing").click();
+    await page.waitForFunction(() => window.__release !== undefined);
+    // Jump the wall clock without firing the invitation timer first.
+    await page.clock.setSystemTime(new Date(expiresAt * 1000));
+    assert.equal(await releaseResponse(page), false);
+    await page.waitForFunction(() => /Sign in|Device paired|could not be verified/.test(document.body.innerText));
+    if (status === 401) {
+      assert.ok(await button("Sign in").isVisible());
+      assert.equal(await page.locator("aside,dialog[open]").count(), 0);
+    } else if (status === 504) {
+      assert.ok(await page.getByText("Device paired", { exact: true }).isVisible());
+    } else {
+      assert.match(await page.innerText("aside"), /could not be verified/);
+    }
+    assert.equal(inventory.requests.length, status === 504 ? 2 : 1);
+    assert.equal(posts.filter(([, path]) => path === "/v1/devices/pair").length, 1);
+  });
+}
+
+test("P4 ignores a stale 401 after cancellation", async (t) => {
+  const { page, button, replies } = await waiting(t);
+  await holdResponse(page, "/v1/pairings/status");
+  replies.push({ status: 401 }, { status: 204 });
+  await page.clock.fastForward(5000);
+  await page.waitForFunction(() => window.__release !== undefined);
+  await button("Cancel").click();
+  await page.locator("aside dialog[open]").waitFor({ state: "detached" });
+  assert.ok(await releaseResponse(page));
+  assert.ok(await button("Log out").isVisible());
+});
+
 const code = "00123456";
 const comparison = "009876";
 function invitation(seconds = 240) {
@@ -860,6 +1027,7 @@ test("P4 requires explicit approval, physical confirmation and a matching enroll
   await page.getByText("Still waiting for physical confirmation.").waitFor();
   assert.equal(await button("Finish pairing").count(), 0);
   await page.clock.fastForward(5000);
+  fixture.inventory.reply = { json: { devices: [owned] } };
   await button("Finish pairing").click();
   await page.getByText("Device paired", { exact: true }).waitFor();
   assert.deepEqual(
@@ -876,9 +1044,12 @@ test("P4 requires explicit approval, physical confirmation and a matching enroll
       "1",
       "application/json",
       body,
+      "fixture-user",
     ]),
   );
   await button("Close").click();
+  await page.getByText(owned.name).waitFor();
+  assert.deepEqual(fixture.inventory.requests, [inventoryRequest(), inventoryRequest()]);
   assert.equal(await button(data.name).count(), 0);
 });
 
@@ -951,6 +1122,7 @@ test("P4 Escape dismisses lookup but cancels approval and aborts a pending poll"
     "1",
     "application/json",
     { id },
+    "fixture-user",
   ]);
   await lookup({ page, button, replies }, invitation());
   assert.ok(await releaseResponse(page));

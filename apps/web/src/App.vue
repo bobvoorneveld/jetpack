@@ -226,7 +226,7 @@ const map = computed(() => grid(routes.value, large.value));
       >
         Add demo Mission
       </button>
-      <Pairing v-if="devices && account" :verify="account.verify" :invalidate="account.invalidate" />
+      <Pairing v-if="devices && account" :binding="account.binding" :verify="account.verify" :invalidate="account.invalidate" />
       <button class="row" :aria-pressed="!selected" @click="selected = ''">
         All {{ devices ? "devices" : "Missions" }}
       </button>

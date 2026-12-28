@@ -1,10 +1,56 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref } from "vue";
-import { fields, invitation, label } from "./pairing";
+import { onBeforeUnmount, onMounted, ref } from "vue";
+import { fields, inventory, invitation, label } from "./pairing";
+type Binding = { signal: AbortSignal; id: string };
 const props = defineProps<{
-  verify: (signal: AbortSignal) => Promise<AbortSignal>;
+  binding: () => Binding;
+  verify: (signal: AbortSignal) => Promise<Binding>;
   invalidate: () => void;
 }>();
+function userHeaders(account: Binding) {
+  return { "X-Jetpack-CSRF": "1", "X-Jetpack-Account": account.id };
+}
+const devices = ref<Awaited<ReturnType<typeof inventory>>>();
+const loading = ref(false);
+let pending: AbortController | undefined;
+async function refresh() {
+  pending?.abort();
+  const request = (pending = new AbortController());
+  devices.value = undefined;
+  loading.value = true;
+  const deadline = window.setTimeout(() => request.abort(), 15000);
+  try {
+    const account = props.binding();
+    const signal = AbortSignal.any([request.signal, account.signal]);
+    signal.throwIfAborted();
+    const response = await fetch("/v1/devices", {
+      signal,
+      mode: "same-origin",
+      credentials: "same-origin",
+      cache: "no-store",
+      redirect: "error",
+      headers: userHeaders(account),
+    });
+    signal.throwIfAborted();
+    if (response.status === 401) return props.invalidate();
+    if (response.status !== 200) return;
+    const result = await inventory(response);
+    signal.throwIfAborted();
+    // The cookie may have changed since the server authorized this GET.
+    await props.verify(signal);
+    signal.throwIfAborted();
+    devices.value = result;
+    return result;
+  } catch {
+    // Never present a failed or incomplete list as an empty account.
+    return;
+  } finally {
+    clearTimeout(deadline);
+    if (pending === request) loading.value = false;
+  }
+}
+onMounted(refresh);
+onBeforeUnmount(() => pending?.abort());
 const popup = ref<HTMLDialogElement>();
 const code = ref("");
 const message = ref("");
@@ -18,14 +64,17 @@ const step = ref<
   | "waiting"
   | "confirmed"
   | "finishing"
+  | "checking"
   | "cancelling"
   | "paired"
   | "error"
 >("entry");
 let attempt = new AbortController();
 let poll: number, expiry: number;
+let enrollmentSubmitted = false;
 function clear() {
   attempt.abort();
+  enrollmentSubmitted = false;
   clearTimeout(poll);
   clearTimeout(expiry);
   device.value = undefined;
@@ -44,6 +93,7 @@ function fail(reason: string) {
   message.value = reason;
 }
 function timeout() {
+  if (enrollmentSubmitted) return void reconcile();
   fail(
     step.value === "finishing"
       ? uncertain
@@ -71,8 +121,9 @@ async function request(
   }, 15000);
   try {
     const account = await props.verify(local);
-    const signal = AbortSignal.any([local, account]);
+    const signal = AbortSignal.any([local, account.signal]);
     check(signal);
+    if (path === "devices/pair") enrollmentSubmitted = true;
     const response = await fetch(`/v1/${path}`, {
       method: "POST",
       signal,
@@ -80,10 +131,19 @@ async function request(
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
-      headers: { "Content-Type": "application/json", "X-Jetpack-CSRF": "1" },
+      headers: {
+        "Content-Type": "application/json",
+        ...userHeaders(account),
+      },
       body: JSON.stringify(body),
     });
-    check(signal);
+    // Discard stale responses first, but never let a wall-clock jump turn
+    // an authoritative denial into an ambiguous timeout.
+    signal.throwIfAborted();
+    // Explicit denials are not lost receipts, even if this account already
+    // owns a device with the same fingerprint.
+    if ((response.status >= 400 && response.status < 500) || response.status === 503)
+      enrollmentSubmitted = false;
     if (response.status === 401) {
       props.invalidate();
       return;
@@ -93,6 +153,7 @@ async function request(
       return;
     }
     if (response.status !== status) throw Error();
+    check(signal);
     const apply = await accept(response);
     check(signal);
     await props.verify(local);
@@ -105,6 +166,7 @@ async function request(
   }
 }
 function failure() {
+  if (enrollmentSubmitted) return void reconcile();
   fail(
     step.value === "finishing"
       ? uncertain
@@ -176,12 +238,30 @@ function finish() {
   void request("devices/pair", { id }, 201, async (response) => {
     const result = await fields(response, ["deviceId", "fingerprint"]);
     label(result.deviceId);
-    if (result.fingerprint !== fingerprint) throw Error();
+    if (result.fingerprint !== fingerprint) {
+      enrollmentSubmitted = false;
+      throw Error();
+    }
     return () => {
       clear();
       step.value = "paired";
+      void refresh();
     };
   });
+}
+// End the invitation (including its timers) before reading committed state.
+// A late POST continuation must never compete with this read or replay it.
+async function reconcile() {
+  const fingerprint = device.value?.fingerprint;
+  clear();
+  attempt = new AbortController();
+  const { signal } = attempt;
+  step.value = "checking";
+  const list = await refresh();
+  if (signal.aborted) return;
+  if (list?.some((item) => item.fingerprint === fingerprint)) {
+    step.value = "paired";
+  } else fail(uncertain);
 }
 function cancel() {
   if (["approving", "cancelling", "finishing"].includes(step.value)) return;
@@ -205,7 +285,21 @@ function close() {
 }
 </script>
 <template>
-  <button class="pair" @click="start">Pair device</button>
+  <section aria-label="Account devices">
+    <h3>Account devices</h3>
+    <p v-if="loading" role="status">Checking devices…</p>
+    <p v-else-if="!devices" role="alert">Could not load devices.</p>
+    <p v-else-if="!devices.length">No paired devices.</p>
+    <ul v-else>
+      <li v-for="item in devices" :key="item.deviceId">
+        <bdi>{{ item.name }}</bdi> · <bdi>{{ item.model }}</bdi><br />
+        <code>{{ item.fingerprint }}</code>
+      </li>
+    </ul>
+    <button :disabled="loading" @click="refresh">Refresh devices</button>
+    <button class="pair" @click="start">Pair device</button>
+  </section>
+  <h3>Demo filters</h3>
   <dialog ref="popup" aria-labelledby="pairTitle" @cancel.prevent="cancel">
     <small>JETPACK / ACCOUNT PAIRING</small>
     <h2 id="pairTitle">
@@ -248,6 +342,7 @@ function close() {
       ><p>Device confirmed. Finish to link it to your account.</p>
       <button class="pair" @click="finish">Finish pairing</button></template
     >
+    <p v-if="step === 'checking'" role="status">Checking account devices…</p>
     <p v-if="step === 'paired'">Enrollment verified. Sync has not started.</p>
     <p v-if="message" :role="step === 'waiting' ? 'status' : 'alert'">
       {{ message }}
@@ -262,12 +357,12 @@ function close() {
       @click="cancel"
       :disabled="['approving', 'finishing', 'cancelling'].includes(step)"
     >
-      {{ ["paired", "error"].includes(step) ? "Close" : "Cancel" }}
+      {{ ["paired", "checking", "error"].includes(step) ? "Close" : "Cancel" }}
     </button>
   </dialog>
 </template>
 <style scoped>
-dialog {
+section, dialog {
   overflow-wrap: anywhere;
 }
 </style>
