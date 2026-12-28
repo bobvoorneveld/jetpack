@@ -7,6 +7,8 @@ Read this before editing, delegating or handing off work. Apply any narrower ins
 - Read README.md and the relevant issue, comments and open PRs. Reuse existing issues. Mission Control tracks dependencies, evidence and status; Git tracks source and tests.
 - Fetch the remote and inspect the branch, outgoing commits and untracked files. Separate machines and worktrees do not share uncommitted changes. Never overwrite local work or assume a staging deployment is in Git.
 - Give each coding agent a feature branch, isolated worktree, explicit paths and an issue reference. Include required uncommitted inputs deliberately. Only the coordinating maintainer or authorized lead integrates changes.
+- Before any firmware upload, iOS installation or web deployment, integrate the exact reviewed source into the primary Mac checkout `~/Projects/Jetpack` and rerun the relevant tests there. Temporary worktrees are for development and review, never the source of a device update or deployment. Keep auxiliary worktrees outside `~/Projects`, preserve unpublished work and obtain the applicable device or deployment authorization.
+- Treat auxiliary worktrees as disposable task resources and remove them after integration or handoff. First verify that no worker is using them, retain unpublished commits on branches and save recoverable patches and explicit untracked inputs outside the worktree. Do not retain finished worktrees as permanent archives.
 - Use English for code, tests, documentation, commits and GitHub. Keep English as the iOS source language and supply Dutch localization.
 
 ## Test first
@@ -31,6 +33,8 @@ Run commands from the indicated directory when present. Check component READMEs 
 - Record ownership of temporary resources. Use disposable containers with automatic removal. After tests preserve sanitized evidence and remove only authorized, job-owned disposable artifacts. Check for active users first. Never broadly prune Docker, delete shared volumes or clean another worktree. Report remaining large artifacts.
 
 ## Finish and verify
+
+- Update the relevant component README in the same change as any user-visible behavior, setup, command, dependency or test change. Update the root README for cross-component changes. Check links and run documented non-destructive commands on the intended platform. In the PR, state which docs were checked, or explain why no update was needed. Distinguish planned, implemented, tested and physically verified behavior.
 
 - Inspect staged files and all outgoing commits for secrets and personal data. Obtain independent review of the exact change. Resolve blockers and rerun tests before publishing.
 - Commit each feature separately, reference the issue with `Refs #…`, push the feature branch and open a PR against `main`. Verify the remote branch and PR head match the tested commit. Never force-push or push directly to `main`.
