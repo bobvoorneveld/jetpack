@@ -87,7 +87,7 @@ test('gateway job requires the selected output and runs the isolated source harn
 const components = ['docs/pairing', 'firmware/gps', 'firmware/wifi', 'apps/web', 'apps/api', 'infra/staging'];
 const full = ['docs/readme.md', '.github/workflows/example.yml', ...components.map(p => `${p}/fixture.txt`),
   'apps/api/Package.swift', 'apps/web/integration/passkey.mjs', 'apps/web/package-lock.json'];
-function scenario({ initial = full, change = [], remove = [], event = 'pull_request', expectE2E, expected }) {
+function scenario({ initial = full, change = [], remove = [], event = 'pull_request', expectE2E, expected, missingCheck = false }) {
   const dir = mkdtempSync(join(root, '.scope-fixture-'));
   try {
     const put = (path, content) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), content); };
@@ -109,6 +109,19 @@ function scenario({ initial = full, change = [], remove = [], event = 'pull_requ
     });
     const outputs = Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
     for (const [key, value] of Object.entries(expected)) assert.equal(outputs[key], String(value), `${key} selection`);
+    if ('firmware_host' in expected) {
+      assert.ok(workflow.includes('      firmware_host: ${{ steps.scope.outputs.firmware_host }}'));
+      const job = workflow.match(/\n  firmware-host:\n([\s\S]*?)(?=\n  [\w-]+:|$)/)?.[1];
+      assert.match(job, /^    needs: changes$/m);
+      assert.equal(selected(outputs, job.match(/^    if: (.+)$/m)[1]), expected.firmware_host);
+      assert.match(readFileSync(summary, 'utf8'), /Firmware host/);
+      if (missingCheck) {
+        assert.equal(outputs.host_check_removed, 'true');
+        assert.ok(workflow.includes('      host_check_removed: ${{ steps.scope.outputs.host_check_removed }}'));
+        assert.ok(job.includes('HOST_CHECK_REMOVED: ${{ needs.changes.outputs.host_check_removed }}'));
+        hostCheck(oldSketch, 1, '', { HOST_CHECK_REMOVED: outputs.host_check_removed });
+      }
+    }
     if ('gateway' in expected) {
       const job = workflow.match(/\n  gateway:\n([\s\S]*?)(?=\n  [\w-]+:|$)/)?.[1];
       const gatewayCondition = job?.match(/^    if: (.+)$/m)?.[1];
@@ -127,6 +140,80 @@ function scenario({ initial = full, change = [], remove = [], event = 'pull_requ
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
+function hostCheck(files, expectedStatus = 0, message = '', env = {}) {
+  const dir = mkdtempSync(join(root, '.host-fixture-'));
+  try {
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(dir, path)), { recursive: true });
+      writeFileSync(join(dir, path), content);
+    }
+    const result = spawnSync('bash', ['-e', '-o', 'pipefail', '-c', blockAfter('name: Run sketch host checks')], {
+      cwd: dir, env: { ...process.env, RUNNER_TEMP: dir, ...env }, encoding: 'utf8',
+    });
+    assert.equal(result.status, expectedStatus, result.stdout + result.stderr);
+    for (const line of message.split('\n')) {
+      assert.ok(result.stdout.includes(line), `Expected ${line} in ${result.stdout}`);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const oldSketch = { 'Jetpack/Jetpack.ino': '', 'tests/first.cpp': 'int main() {}\n' };
+test('Sketch command runs every C++17 program without exceptions or RTTI and propagates failures', () => {
+  hostCheck(oldSketch);
+  hostCheck({ ...oldSketch, 'tests/second.cpp': `
+    #if __cplusplus != 201703L || defined(__EXCEPTIONS) || defined(__GXX_RTTI)
+    #error Incorrect host flags
+    #endif
+    int main() { return 17; }
+  ` }, 17);
+  hostCheck({ ...oldSketch, 'tests/unused.cpp': 'int main() { int unused; }\n' }, 1);
+});
+test('Sketch command rejects a missing sketch or empty host suite', () => {
+  hostCheck({ 'tests/first.cpp': oldSketch['tests/first.cpp'] }, 1);
+  hostCheck({ 'Jetpack/Jetpack.ino': '', 'tests/README': '' }, 1);
+});
+const replayFixture = {
+  ...oldSketch, 'Jetpack/Replay.h': '',
+  'tests/replay.cpp': 'int main(int argc, char**) { return argc == 2 ? 42 : 0; }\n',
+  'tests/check_ble_startup.py': 'raise SystemExit(99)\n', // Needs a target ELF, not a host test.
+};
+const exerciseReplay = `import os, subprocess
+assert subprocess.run([os.environ['JETPACK_HOST'], 'integration']).returncode == 42
+print('host integration exercised')
+`;
+for (const path of ['tests/check_ble_replay.py', 'replay/test_player.py']) {
+  test(`Host replay: ${path} invokes the compiled replay program`, () => {
+    hostCheck({ ...replayFixture, [path]: exerciseReplay }, 0, 'host integration exercised');
+  });
+}
+test('Host replay: diagnostic, publication and trust checks run and propagate failure', () => {
+  hostCheck({ ...oldSketch, 'tests/check_ble_diagnostics.py': 'print("diagnostics ran")',
+    'tests/check_ble_publication.py': 'print("publication ran")',
+    'tests/check_ble_trust.py': 'raise SystemExit(23)' }, 23, 'diagnostics ran\npublication ran');
+});
+test('Host replay: reject missing integration driver or missing binary', () => {
+  hostCheck(replayFixture, 1);
+  hostCheck({ ...oldSketch, 'tests/check_ble_replay.py': 'print("must not run")' }, 1);
+});
+const sketch = ['firmware/Jetpack/Jetpack.ino', 'firmware/tests/gps_input.cpp'];
+for (const removed of ['firmware/tests/check_ble_replay.py', 'firmware/tests/check_ble_trust.py', 'firmware/tests/replay.cpp']) {
+  test(`Firmware host rejects deleted ${removed} even if other tests remain`, () => scenario({
+    initial: [...sketch, removed], remove: [removed], missingCheck: true,
+    expected: { firmware_host: true }, expectE2E: false,
+  }));
+}
+for (const [label, opts, required] of [
+  ['sketch modification', { change: [sketch[0]] }, true],
+  ['host source push', { change: [sketch[1]], event: 'push' }, true],
+  ['replay change', { change: ['firmware/replay/test_player.py'] }, true],
+  ['workflow edit', { change: ['.github/tests/scope.test.mjs'] }, true],
+  ['manual run', { event: 'workflow_dispatch' }, true],
+  ['complete deletion', { remove: ['firmware'] }, true],
+  ['unrelated docs', { change: ['docs/readme.md'] }, false],
+  ['GPS-only release', { initial: ['firmware/gps/tests/test.cpp'], event: 'workflow_dispatch' }, false],
+  ['no sketch on main', { initial: ['firmware/wifi/tests/test.cpp'], change: ['.github/example'] }, false],
+]) test(`Firmware host: ${label}`, () => scenario({
+  initial: sketch, ...opts, expected: { firmware_host: required }, expectE2E: false,
+}));
 test('gateway modifications select only the isolated gateway component', () => scenario({
   change: ['infra/staging/fixture.txt'], expectE2E: false,
   expected: { gateway: true, pairing: false, gps: false, wifi: false, web: false, api: false },
