@@ -285,7 +285,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang pkg-config gnupg ca-certificates \
             libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev \
-            libssl-dev libncurses-dev zlib1g-dev libargon2-1 openssl python3-venv
+            libssl-dev libncurses-dev zlib1g-dev libargon2-1 libsodium23 openssl python3-venv
       # setup-swift v2, pinned to its reviewed commit; no container job.
       - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a
         with:
@@ -302,6 +302,7 @@ jobs:
           python3 --version
           openssl version
           python3 -c 'import ctypes; ctypes.CDLL("libargon2.so.1")'
+          python3 -c 'import ctypes; ctypes.CDLL("libsodium.so.23")'
           test -S /var/run/docker.sock
           docker --host=unix:///var/run/docker.sock info > /dev/null
           printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -361,7 +362,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential clang pkg-config gnupg ca-certificates \
             libcurl4-openssl-dev libicu-dev libxml2-dev libsqlite3-dev \
-            libssl-dev libncurses-dev zlib1g-dev libargon2-1 openssl python3-venv
+            libssl-dev libncurses-dev zlib1g-dev libargon2-1 libsodium23 openssl python3-venv
       # setup-swift v2, pinned to its reviewed commit; no container job.
       - uses: swift-actions/setup-swift@7ca6abe6b3b0e8b5421b88be48feee39cbf52c6a
         with:
@@ -378,6 +379,7 @@ jobs:
           python3 --version
           openssl version
           python3 -c 'import ctypes; ctypes.CDLL("libargon2.so.1")'
+          python3 -c 'import ctypes; ctypes.CDLL("libsodium.so.23")'
           test -S /var/run/docker.sock
           docker --host=unix:///var/run/docker.sock info > /dev/null
           printf 'TMPDIR=%s\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"

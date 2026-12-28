@@ -17,10 +17,17 @@ let package = Package(
                 .linkedLibrary("argon2", .when(platforms: [.macOS])),
             ]
         ),
+        .target(
+            name: "CSodium",
+            linkerSettings: [
+                .linkedLibrary(":libsodium.so.23", .when(platforms: [.linux])),
+                .linkedLibrary("sodium", .when(platforms: [.macOS])),
+            ]
+        ),
         .executableTarget(
             name: "JetpackAPI",
             dependencies: [
-                "CArgon2",
+                "CArgon2", "CSodium",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "PostgresNIO", package: "postgres-nio"),
                 .product(name: "Crypto", package: "swift-crypto"),

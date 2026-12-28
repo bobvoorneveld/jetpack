@@ -1,6 +1,6 @@
 # Jetpack staging gateway proposal — not deployed
 
-Refs #50; integration context PR #57. Base: `0a3da443cece014dece0c506660d387b1870f8b2`.
+Refs #50 and #28. Pairing proposal base: `97d0998`. Original PR #57 context base: `0a3da443cece014dece0c506660d387b1870f8b2`.
 This directory changes no application code. It is an independently reviewable
 HTTP-context nginx include and a synthetic, actual-nginx routing/security harness.
 No deployment, service restart, shared nginx validation, database access, secret
@@ -18,7 +18,8 @@ Do not add another active copy of the old server blocks or zone declarations.
 
 The template deliberately supports only the present single-file web build:
 `/`, `/index.html`, `/universe.json`, `/v1/me`, password login/logout/change-password,
-and the four passkey registration/login options/verify routes. Unknown paths,
+the four passkey registration/login options/verify routes, and the explicit
+pairing and inventory routes below. Unknown paths,
 including public `/health`, remain 404. Passkey and password actions require POST;
 identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
 
@@ -28,8 +29,8 @@ identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
 - `/universe.json` aliases a **synthetic-only** file outside the public root.
   Each request uses internal `auth_request /_session` to `/v1/me`, forwards the
   browser cookie, removes bearer Authorization, and sends no request body.
-  Every proxied browser route also removes Authorization. Bearer-only access is
-  intentionally unsupported on this browser-only gateway. No JWT/local cookie
+  Existing browser routes remove Authorization; the new routes reject mixed
+  credentials instead. Bearer-only access is intentionally unsupported. No JWT/local cookie
   parsing or authentication is implemented in nginx.
 - Private reads fail closed on 401/403 or upstream failure. Auth-request upstream
   outage returns 500; direct API outage returns 502. No stale fixture fallback.
@@ -59,6 +60,44 @@ limits. Connection limiting counts requests only after headers are read, not all
 TCP/TLS sockets. Inactivity timeouts are not absolute wall-clock deadlines;
 slow trickle traffic and shared-host capacity still require operational review.
 No real-IP trust changes or public firewall changes are proposed.
+
+## Pairing and device inventory proposal
+
+Follow [P4](../../docs/pairing/README.md) with a 4 KiB body limit and the
+existing general HTTPS limits. Only literal paths without query strings are
+allowed here. Unknown targets return 404, wrong methods 405 (including HEAD),
+and missing, conflicting or unsupported credential combinations 401 unless
+the shared invalid-device budget returns 429 with `Retry-After`.
+
+| Method and path under `/v1` | Caller |
+| --- | --- |
+| POST `/pairings` | Anonymous device creation |
+| POST `/pairings/lookup`, `/pairings/approve`, `/devices/pair` | User |
+| POST `/pairings/status`, `/pairings/cancel` | User or device, never both |
+| POST `/pairings/confirm` | Device |
+| GET `/devices`, DELETE `/devices/{uuid}` | User |
+
+- User: require Cookie, `X-Jetpack-CSRF: 1` and `X-Jetpack-Account`, including
+  on GET; forward Origin as supplied. No Authorization. Confirm this GET policy
+  and account header with browser/API owners before integration.
+- Device: forward only `Authorization: Pairing <secret>` on device-capable
+  routes. No cookies, CSRF or account header there for device requests; anonymous
+  creation takes none of these headers or Authorization.
+- Overwrite both X-Real-IP and X-Forwarded-For with `$remote_addr`. This assumes
+  a direct peer or separately verified real-IP trust policy. Do not trust other
+  forwarding headers for throttling. No shared real-IP settings changed.
+- On these exact methods and paths only, local credential rejections with
+  nonempty Authorization trigger an internal POST to `/internal/pairing/invalid`
+  on the same backend. Send only the proxy's Host and Connection headers and
+  X-Real-IP from `$remote_addr`, never client headers, query or body. The API
+  must atomically debit the same budget as invalid device secrets and return
+  401 or 429. Do not retry the original operation, fall back to cookies, or
+  debit an API-generated 401 twice. Direct public access returns 404. Keep
+  the backend private; the synthetic tests do not establish atomic accounting.
+- These are routing guards, not authentication. The API must still check exact
+  Origin as applicable, duplicate and malformed inputs, live session and account
+  binding, canonical device secret and proof, ownership and P4 rolling budgets.
+  The synthetic backend only echoes requests; it proves none of these checks.
 
 ## Exact deployment slots (for review only)
 
@@ -97,7 +136,7 @@ From the worktree root:
 python3 -B infra/staging/test_gateway.py --mode baseline Gateway.test_01_passkey_routes
 # Expected RED: four 404 != 200 failures, not an infrastructure setup error.
 python3 -B infra/staging/test_gateway.py
-# Expected GREEN: 11 tests.
+# Expected GREEN: 15 tests including pairing and inventory.
 git diff --check
 ```
 
@@ -149,7 +188,7 @@ subsequent regression coverage, **not additional test-first implementation claim
 The cookie fixture intentionally models API decisions; it does not prove that
 real API revoked/device/account sessions behave correctly.
 
-Final recorded complete run: `python3 -B infra/staging/test_gateway.py`
+Original pre-pairing complete run: `python3 -B infra/staging/test_gateway.py`
 reported **11 passed in 33.964 seconds**, including successful owned-config `nginx -t`,
 all four routes, exact 4096/4097 and 32768/32769 boundaries, cookie-gated fixture,
 cache/log privacy, exact allowlist/ACME/redirect, actual read/header/body timeout,

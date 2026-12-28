@@ -8,6 +8,7 @@ const error = ref("");
 let account = new AbortController();
 let accountId: string | undefined;
 let sessionCheck: AbortController | undefined;
+let pairingChecks = new AbortController();
 let checkingInitialSession = true;
 function post(
   action: string,
@@ -38,10 +39,19 @@ function clearSession() {
   close();
   emit("session", false);
 }
-async function restore() {
-  sessionCheck?.abort();
-  const check = (sessionCheck = new AbortController());
-  const { signal } = check;
+async function restore(lifetime?: AbortSignal) {
+  // Inventory and pairing may verify concurrently. Only a new session
+  // check supersedes both; neither may cancel a focus/visibility check.
+  const check = lifetime ? pairingChecks : new AbortController();
+  if (!lifetime) {
+    pairingChecks.abort();
+    pairingChecks = new AbortController();
+    sessionCheck?.abort();
+    sessionCheck = check;
+  }
+  const signal = lifetime
+    ? AbortSignal.any([lifetime, account.signal, check.signal])
+    : check.signal;
   if (checkingInitialSession) busy.value = true;
   try {
     const response = await fetch("/v1/me", {
@@ -67,6 +77,7 @@ async function restore() {
       signedIn.value = true;
       emit("session", true);
     }
+    return true;
   } catch {
     if (signal.aborted) return;
     clearSession();
@@ -79,6 +90,18 @@ async function restore() {
     }
   }
 }
+// Do not start account-bound work with a cookie replaced in another tab.
+async function verify(lifetime: AbortSignal) {
+  const { signal } = account;
+  if (!signedIn.value || !(await restore(lifetime))) throw Error();
+  signal.throwIfAborted();
+  return binding();
+}
+function binding() {
+  if (!signedIn.value || !accountId) throw Error();
+  return { signal: account.signal, id: accountId };
+}
+defineExpose({ verify, binding, invalidate: clearSession });
 function recheck() {
   // Authenticator/password-manager focus can return before a guest's login
   // completes. There is no old signed-in session to invalidate in that case.

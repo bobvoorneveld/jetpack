@@ -5,6 +5,26 @@ log_format jetpack_staging_safe '$status $body_bytes_sent $request_time';
 limit_req_zone $binary_remote_addr zone=jetpack_staging_auth:1m rate=5r/s;
 limit_req_zone $binary_remote_addr zone=jetpack_staging_all:1m rate=20r/s;
 limit_conn_zone $binary_remote_addr zone=jetpack_staging_connections:1m;
+# Classify presence separately: arbitrary header values must not inject separators.
+# Only the API validates the session, configured Origin, account and device secret.
+map $http_authorization $jetpack_p4_auth {
+    default invalid;
+    "" none;
+    "~^Pairing [A-Za-z0-9+/]+=*$" device;
+}
+map $http_cookie $jetpack_p4_cookie { default 1; "" 0; }
+map $http_x_jetpack_account $jetpack_p4_account { default 1; "" 0; }
+map $http_x_jetpack_csrf $jetpack_p4_csrf { default invalid; "" none; 1 present; }
+map "$jetpack_p4_auth:$jetpack_p4_cookie:$jetpack_p4_account:$jetpack_p4_csrf" $jetpack_p4_caller {
+    default invalid;
+    none:0:0:none anonymous;
+    none:1:1:present user;
+    device:0:0:none device;
+}
+map $jetpack_p4_caller $jetpack_p4_authorization {
+    default "";
+    device $http_authorization;
+}
 server {
     listen @HTTP_LISTEN@;
     @HTTP_IPV6_LISTEN@
@@ -82,6 +102,66 @@ server {
     }
     location = / { try_files /index.html =404; }
     location = /index.html { }
+    # Debit rejected Authorization without forwarding the original request.
+    location = /internal/pairing/invalid {
+        internal;
+        if ($http_authorization = "") { return 401; }
+        proxy_method POST;
+        proxy_pass_request_headers off;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_intercept_errors off;
+        proxy_pass http://@BACKEND@/internal/pairing/invalid;
+    }
+    # Only local 401s use the debit endpoint. API failures already count there.
+    location ~ ^/v1/(pairings|devices)(/|$) {
+        error_page 401 = /internal/pairing/invalid;
+        proxy_intercept_errors off;
+        proxy_set_header Host $host;
+        proxy_set_header Connection close;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header Authorization $jetpack_p4_authorization;
+        location ~ ^/v1/pairings$ {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != POST) { return 405; }
+            if ($jetpack_p4_caller != anonymous) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        location ~ ^/v1/pairings/confirm$ {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != POST) { return 405; }
+            if ($jetpack_p4_caller != device) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        location ~ ^/v1/pairings/(status|cancel)$ {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != POST) { return 405; }
+            if ($jetpack_p4_caller !~ ^(user|device)$) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        location ~ ^/v1/(pairings/(lookup|approve)|devices/pair)$ {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != POST) { return 405; }
+            if ($jetpack_p4_caller != user) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        location ~ ^/v1/devices$ {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != GET) { return 405; }
+            if ($jetpack_p4_caller != user) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        location ~ "^/v1/devices/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$" {
+            if ($request_uri != $uri) { return 404; }
+            if ($request_method != DELETE) { return 405; }
+            if ($jetpack_p4_caller != user) { return 401; }
+            proxy_pass http://@BACKEND@;
+        }
+        return 404;
+    }
     location = /v1/me {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
         client_max_body_size 4k;

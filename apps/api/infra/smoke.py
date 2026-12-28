@@ -54,11 +54,16 @@ def check(cluster):
         else:
             sql(migration.read_text())
     tables = sql("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1")
-    assert tables.splitlines() == ['devices', 'email_credentials', 'passkeys', 'sessions', 'users'], repr(tables)
+    assert tables.splitlines() == ['devices', 'email_credentials', 'pairing', 'pairing_attempts', 'passkeys', 'sessions', 'users'], repr(tables)
     print('PASS identity migration', flush=True)
     api_secret = secrets.token_hex(24)
     sql(f"""CREATE ROLE jetpack_api LOGIN PASSWORD '{api_secret}';
 GRANT USAGE ON SCHEMA public TO jetpack_api;
+GRANT SELECT, INSERT, UPDATE (state, code, secret_digest, account, approval, nonce, comparison, accepted, failures)
+    ON public.pairing TO jetpack_api;
+GRANT INSERT (user_id, public_key, name, model) ON public.devices TO jetpack_api;
+GRANT SELECT, INSERT, DELETE ON public.pairing_attempts TO jetpack_api;
+GRANT SELECT, UPDATE (revoked_at) ON public.devices TO jetpack_api;
 GRANT SELECT ON public.sessions, public.email_credentials, public.passkeys TO jetpack_api;
 GRANT INSERT (token_digest, user_id, expires_at), UPDATE (revoked_at) ON public.sessions TO jetpack_api;
 GRANT UPDATE (password_hash, must_change_password, temporary_expires_at) ON public.email_credentials TO jetpack_api;
@@ -114,7 +119,9 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
         try:
             conn.request(method, path, body=body, headers=headers)
             response = conn.getresponse()
-            if path.startswith('/v1/'):
+            if response.status == 429 and (path.startswith('/v1/pairings') or path == '/internal/pairing/invalid'):
+                assert 1 <= int(response.getheader('Retry-After')) <= 300
+            if path.startswith('/v1/') or path == '/internal/pairing/invalid':
                 assert response.getheader('Cache-Control') == 'no-store', (path, response.status)
             return response.status, response.read(), response.getheader('Set-Cookie')
         finally:
@@ -210,6 +217,12 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
                     assert sql(f"SELECT count(*) FROM passkeys WHERE user_id='{user}'") == '1'
                     assert sql(f"SELECT count(*) FROM sessions WHERE user_id='{user}' AND revoked_at IS NOT NULL") == '1'
                     print('PASS browser credential persisted in disposable PostgreSQL; logout revocation stored')
+            return
+
+        from p4_smoke import exercise
+        exercise(sql, running, enabled, request, headers, user, other)
+        sql(f"DELETE FROM sessions WHERE token_digest <> sha256('{token}')")
+        if os.environ.get('JETPACK_P4_ONLY') == '1':
             return
 
         for overrides in ({}, {'JETPACK_AUTH_ORIGIN': origin}, {'JETPACK_EMAIL_AUTH': '1'},

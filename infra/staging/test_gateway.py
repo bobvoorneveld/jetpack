@@ -19,6 +19,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 MODE = 'candidate'
 PASSKEY = '/v1/auth/passkey/'
+INVALID = '/internal/pairing/invalid'
 
 
 def port():
@@ -37,22 +38,41 @@ class Backend(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request()
 
+    def do_DELETE(self):
+        self.handle_request()
+
     def handle_request(self):
         body = self.rfile.read(int(self.headers.get('Content-Length', 0)))
         cookie = self.headers.get('Cookie', '')
         if 'slow' in cookie:
             time.sleep(12 if 'timeout' in cookie else 1)
         status = 200
+        if self.server.capture is not None:
+            self.server.capture.append((self.command, self.path, sorted(self.headers.items()), body))
+        if self.path == INVALID:
+            status = self.server.invalid_status
+        if self.path == '/v1/pairings/confirm' and body == b'synthetic-invalid-secret':
+            status = 401
         if self.path == '/v1/me':
             status = 200 if (cookie in ('session=synthetic-valid', 'session=synthetic-slow') or
                              self.headers.get('Authorization') == 'Bearer synthetic-valid') else 401
             if cookie == 'session=synthetic-forbidden':
                 status = 403
-        packet = json.dumps({'path': self.path, 'length': len(body),
+        packet = json.dumps({'path': self.path, 'length': len(body), 'method': self.command,
+                             'real': self.headers.get_all('X-Real-IP'),
+                             'forwarded': self.headers.get_all('X-Forwarded-For'),
+                             'account': self.headers.get('X-Jetpack-Account', ''),
+                             'csrf': self.headers.get('X-Jetpack-CSRF', ''),
+                             'origin': self.headers.get('Origin', ''),
                              'authorization': self.headers.get('Authorization', ''),
                              'cookie': cookie, 'proto': self.headers.get('X-Forwarded-Proto', '')}).encode()
         try:
             self.send_response(status)
+            if self.path == INVALID:
+                packet = b'{"error":"unauthorized"}'
+                if status == 429:
+                    packet = b'{"error":"throttled"}'
+                    self.send_header('Retry-After', '37')
             self.send_header('Content-Type', 'application/json')
             self.send_header('Cache-Control', 'public, max-age=3600')
             if self.path.endswith('/login'):
@@ -70,6 +90,8 @@ class Gateway(unittest.TestCase):
         cls.root = Path(tempfile.mkdtemp(prefix='jetpack-gateway-', dir=os.environ['TMPDIR']))
         cls.addClassCleanup(shutil.rmtree, cls.root)
         cls.backend = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Backend)
+        cls.backend.capture = None
+        cls.backend.invalid_status = 401
         cls.addClassCleanup(cls.backend.server_close)
         cls.addClassCleanup(cls.backend.shutdown)
         cls.backend.daemon_threads = True
@@ -217,6 +239,117 @@ class Gateway(unittest.TestCase):
         status, _, body = self.request('GET', '/.well-known/acme-challenge/synthetic', plain=True)
         self.assertEqual((status, body), (200, b'synthetic-acme'))
 
+    user = {'Cookie': 'session=synthetic-valid', 'Origin': 'https://localhost',
+            'X-Jetpack-CSRF': '1', 'X-Jetpack-Account': 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}
+    device = {'Authorization': 'Pairing ' + 'A' * 43 + '='}
+    inventory = '/v1/devices'
+    unlink = inventory + '/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
+    shared = ('/v1/pairings/status', '/v1/pairings/cancel')
+    user_only = ('/v1/pairings/lookup', '/v1/pairings/approve', '/v1/devices/pair')
+    confirm = '/v1/pairings/confirm'
+    create = '/v1/pairings'
+
+    def test_05_pairing(self):
+        routes = [('POST', self.create, {}), ('GET', self.inventory, self.user),
+                  ('DELETE', self.unlink, self.user)]
+        routes.extend(('POST', path, self.user) for path in (*self.user_only, *self.shared))
+        routes.extend(('POST', path, self.device) for path in (self.confirm, *self.shared))
+        for method, path, headers in routes:
+            with self.subTest(method=method, path=path, device=headers == self.device):
+                payload = 'synthetic-private-proof' if method == 'POST' else ''
+                status, response, body = self.request(method, path, payload, {
+                    **headers, 'X-Real-IP': '192.0.2.1', 'X-Forwarded-For': '192.0.2.2'})
+                self.assertEqual(status, 200)
+                self.assertEqual(response.get('Cache-Control'), 'no-store')
+                self.assertEqual(json.loads(body), {
+                    'method': method, 'path': path, 'length': len(payload), 'proto': 'https',
+                    'real': ['127.0.0.1'], 'forwarded': ['127.0.0.1'],
+                    'authorization': headers.get('Authorization', ''), 'cookie': headers.get('Cookie', ''),
+                    'account': headers.get('X-Jetpack-Account', ''), 'csrf': headers.get('X-Jetpack-CSRF', ''),
+                    'origin': headers.get('Origin', '')})
+        status, _, body = self.request('GET', '/v1/me', headers={**self.user, **self.device})
+        self.assertEqual(status, 200)  # Existing browser-only behavior is unchanged.
+        self.assertEqual(json.loads(body)['authorization'], '')
+        for line in (self.root / 'access.log').read_text().splitlines():
+            self.assertRegex(line, r'^\d{3} \d+ \d+\.\d+$')
+
+    def test_05_pairing_principal_boundary(self):
+        for path in (self.create, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
+            method = 'GET' if path == self.inventory else 'DELETE' if path == self.unlink else 'POST'
+            invalid = [{**self.user, 'X-Jetpack-CSRF': '0'},
+                       {**self.user, **self.device}, {**self.user, 'Authorization': 'Bearer synthetic'},
+                       {'Authorization': 'Bearer synthetic'}, {'Authorization': 'Pairing'},
+                       {**self.device, 'Cookie': self.user['Cookie']},
+                       {**self.device, 'X-Jetpack-Account': self.user['X-Jetpack-Account']},
+                       {**self.device, 'X-Jetpack-CSRF': '1'}]
+            if path != self.create:
+                invalid.append({})
+            if path in (self.create, self.confirm):
+                invalid.append(self.user)
+            if path not in (self.confirm, *self.shared):
+                invalid.append(self.device)
+            for key in ('Cookie', 'X-Jetpack-CSRF', 'X-Jetpack-Account'):
+                invalid.append({k: v for k, v in self.user.items() if k != key})
+            for index, headers in enumerate(invalid):
+                with self.subTest(path=path, case=index):
+                    if headers.get('Authorization'):
+                        time.sleep(.055)  # Keep the internal debit below the general rate limit.
+                    status, response, _ = self.request(method, path, headers=headers)
+                    self.assertEqual(status, 401)
+                    self.assertEqual(response.get('Cache-Control'), 'no-store')
+            for wrong in {'POST', 'GET', 'DELETE', 'HEAD', 'PUT'} - {method}:
+                self.assertEqual(self.request(wrong, path)[0], 405, (wrong, path))
+
+    def test_05_pairing_exact_targets(self):
+        for path in (self.create + '/', self.create + '/reset', self.confirm + '/extra',
+                     self.create + '//confirm', self.create + '/%63onfirm', self.confirm + '?secret=synthetic',
+                     self.inventory + '/', self.inventory + '/not-a-uuid', self.unlink[:-1], self.unlink + '/extra'):
+            with self.subTest(path=path):
+                self.assertEqual(self.request('POST', path, headers=self.device)[0], 404)
+        self.assertEqual(self.request('POST', self.create, 'x' * 4097)[0], 413)
+
+    def test_05_pairing_rejection_debit(self):
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        self.addCleanup(setattr, self.backend, 'invalid_status', 401)
+        headers = {**self.user, **self.device, 'X-Real-IP': '192.0.2.1', 'Host': 'synthetic.invalid',
+                   'X-Forwarded-For': '192.0.2.2', 'X-Extra': 'synthetic-private', 'Content-Type': 'application/json'}
+        expected = ('POST', INVALID, [('Connection', 'close'), ('Host', f'127.0.0.1:{self.backend.server_port}'),
+                                      ('X-Real-IP', '127.0.0.1')], b'')
+        for path in (self.create, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
+            method = 'GET' if path == self.inventory else 'DELETE' if path == self.unlink else 'POST'
+            with self.subTest(path=path):
+                self.backend.capture.clear()
+                status, response, body = self.request(method, path, 'synthetic-private', headers)
+                self.assertEqual(self.backend.capture, [expected])
+                self.assertEqual((status, body), (401, b'{"error":"unauthorized"}'))
+                self.assertEqual(response.get('Cache-Control'), 'no-store')
+
+        self.backend.capture.clear()
+        self.backend.invalid_status = 429
+        for method, path, sent, expected_status in (
+                ('POST', INVALID, headers, 404), ('GET', INVALID, {}, 404),
+                ('POST', self.confirm + '?secret=synthetic', headers, 404),
+                ('GET', self.confirm, headers, 405), ('POST', self.confirm, self.user, 401),
+                ('GET', self.inventory, {}, 401)):
+            self.assertEqual(self.request(method, path, headers=sent)[0], expected_status)
+        self.assertEqual(self.backend.capture, [])
+        for authorization in ('Bearer synthetic', 'Pairing', 'Basic synthetic'):
+            self.backend.capture.clear()
+            status, response, body = self.request('POST', self.shared[0], 'synthetic-private',
+                                                  {**headers, 'Authorization': authorization})
+            self.assertEqual((status, response.get('Retry-After'), body), (429, '37', b'{"error":"throttled"}'))
+            self.assertEqual(response.get('Cache-Control'), 'no-store')
+            self.assertEqual(self.backend.capture, [expected])
+
+        # A device request rejected by the API has already consumed its debit.
+        self.backend.capture.clear()
+        status, _, _ = self.request('POST', self.confirm, 'synthetic-invalid-secret', self.device)
+        self.assertEqual(status, 401)
+        self.assertEqual([request[1] for request in self.backend.capture], [self.confirm])
+        for line in (self.root / 'access.log').read_text().splitlines():
+            self.assertRegex(line, r'^\d{3} \d+ \d+\.\d+$')
+
     def test_06_upstream_timeout(self):
         start = time.monotonic()
         status, headers, body = self.request('GET', '/v1/me', headers={'Cookie': 'session=synthetic-slow-timeout'})
@@ -267,6 +400,9 @@ class Gateway(unittest.TestCase):
         self.assertEqual(self.request('GET', '/universe.json', headers={'Cookie': 'session=synthetic-valid'})[0], 200)
         self.backend.shutdown()
         self.backend.server_close()
+        status, headers, _ = self.request('POST', self.confirm, headers={**self.user, **self.device})
+        self.assertEqual(status, 502)
+        self.assertEqual(headers.get('Cache-Control'), 'no-store')
         for path, expected in (('/universe.json', 500), ('/v1/me', 502)):
             status, headers, body = self.request('GET', path, headers={'Cookie': 'session=synthetic-valid'})
             self.assertEqual(status, expected)
