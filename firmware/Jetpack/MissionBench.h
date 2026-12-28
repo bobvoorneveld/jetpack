@@ -103,7 +103,7 @@ struct MissionBench {
     return mode==running ? "SIM RUN" : mode==paused ? "SIM PAUSE" : "SIM END";
   }
   // Only dispatch on the main loop, never inside a radio callback. Do not
-  // interrupt a USB upload or grant remote access to storage/reset commands.
+  // interrupt an upload or grant remote access to storage/reset commands.
   bool remote(const char* data,size_t n,uint32_t now) {
     if (length || replay::loading || !data) return false;
     constexpr const char* allowed[]={"sim","ride","pause","resume","stop","gps"};

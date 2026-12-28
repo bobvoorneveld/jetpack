@@ -28,7 +28,7 @@ namespace debugBLE {
 inline portMUX_TYPE mux=portMUX_INITIALIZER_UNLOCKED;
 inline char pending[96]{},snapshot[320]="WAIT";
 inline bool contacted=false,active=false,attempted=false,configured=false;
-inline bool cachedLoading=false,cachedUploadSession=false,cachedUploadError=false,cachedUsbSession=false;
+inline bool cachedLoading=false,cachedUploadSession=false,cachedUploadError=false;
 inline bool cachedActive=false,cachedCanBegin=true;
 inline bool reserved=false,lostLink=false,temporaryWifi=false;
 inline bool savedTrust=false,trustReleased=false,trustLoaded=false;
@@ -153,8 +153,7 @@ inline esp_err_t request(uint32_t,const uint8_t* data,ssize_t n,uint8_t** out,ss
     else snprintf(reply,sizeof snapshot,"OK:%u",cachedReceived);
   } else if (contacted && ((data[0]=='b') || (data[0]=='d') || (data[0]=='e') || (data[0]=='x'))) {
     const bool blocked=bleMailbox::pendingSize || bleMailbox::processing || pending[0] ||
-      (data[0]=='b' && (!cachedCanBegin || cachedLoading || cachedUploadSession || cachedUsbSession)) ||
-      (data[0]!='b' && cachedUsbSession) ||
+      (data[0]=='b' && (!cachedCanBegin || cachedLoading || cachedUploadSession)) ||
       (data[0]=='x' && !cachedUploadSession && !cachedLoading);
     if (blocked) strcpy(reply,"BUSY");
     else if (!bleMailbox::enqueue(data,size_t(n))) strcpy(reply,"BUSY");
@@ -165,7 +164,7 @@ inline esp_err_t request(uint32_t,const uint8_t* data,ssize_t n,uint8_t** out,ss
              bleMailbox::pendingSize || bleMailbox::processing) strcpy(reply,"BUSY");
     else {memcpy(pending,data,n);pending[n]=0;trustQueued=true;strcpy(reply,"QUEUED");}
   } else if (contacted && !pending[0] && !bleMailbox::pendingSize && !bleMailbox::processing &&
-             !cachedLoading && !cachedUsbSession) {
+             !cachedLoading) {
     if (size_t(n)>=sizeof pending || !bleMailbox::control(data,size_t(n),configured)) strcpy(reply,"ERR");
     else {
       memcpy(pending,data,n); pending[n]=0;
@@ -293,10 +292,9 @@ inline bool tick(uint32_t now) {
   cachedLoading=replay::loading;
   cachedUploadSession=replay::uploadOwner==replay::UploadOwner::ble;
   cachedUploadError=replay::uploadError;
-  cachedUsbSession=replay::uploadOwner==replay::UploadOwner::usb;
   cachedReceived=replay::received;
   cachedActive=replay::active && replay::state!=replay::ended;
-  cachedCanBegin=!cachedActive && !cachedUsbSession;
+  cachedCanBegin=!cachedActive;
   portEXIT_CRITICAL(&mux);
   char upload[160]{};
   bool processUpload=false;
@@ -317,10 +315,9 @@ inline bool tick(uint32_t now) {
     cachedLoading=replay::loading;
     cachedUploadSession=replay::uploadOwner==replay::UploadOwner::ble;
     cachedUploadError=replay::uploadError;
-    cachedUsbSession=replay::uploadOwner==replay::UploadOwner::usb;
     cachedReceived=replay::received;
     cachedActive=replay::active && replay::state!=replay::ended;
-    cachedCanBegin=!cachedActive && !cachedUsbSession;
+    cachedCanBegin=!cachedActive;
     portEXIT_CRITICAL(&mux);
   }
   char verb[sizeof pending];
@@ -336,7 +333,7 @@ inline bool tick(uint32_t now) {
   if (disconnected) trustFlow.disconnect();
   if (conflict) trustFlow.fail(now);
   const bool available=configured && !replay::active && !replay::loading &&
-    replay::uploadOwner!=replay::UploadOwner::usb && bench.mode==MissionBench::live;
+    bench.mode==MissionBench::live;
   const bool trustEligible=available && !pairRun::busy() && !savedTrust;
   if (disconnected || !available) pairRun::flow.stop();
   if (!strncmp(verb,"trust:",6)) {

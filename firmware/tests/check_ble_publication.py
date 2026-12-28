@@ -27,7 +27,7 @@ namespace bleMailbox {
   } requestError;
 }
 namespace replay {
-  enum class UploadOwner { usb, ble };
+  enum class UploadOwner { ble };
   UploadOwner uploadOwner = UploadOwner::ble;
   bool loading=false, active=false, uploadError=false, succeed=false;
   int state=0, ended=1;
@@ -39,7 +39,7 @@ namespace replay {
     return succeed;
   }
 }
-bool cachedLoading,cachedUploadSession,cachedUploadError,cachedUsbSession,cachedActive,cachedCanBegin;
+bool cachedLoading,cachedUploadSession,cachedUploadError,cachedActive,cachedCanBegin;
 unsigned cachedReceived;
 void run(uint32_t now) {
 ''' + source[start:end] + r'''

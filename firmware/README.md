@@ -12,7 +12,7 @@ After restart, saved mode needs neither BOOT nor a Wi-Fi association. It adverti
 
 To revoke only local phone trust, enter idle live mode and hold BOOT for five seconds. The TFT then asks `VERWIJDER TELEFOON?`. Release BOOT and press it again within ten seconds to confirm. Releasing after the initial hold does not delete anything. A timeout or server pairing cancels the prompt. This removes only `jp_trust/record`; it does not erase Wi-Fi, tracks, replay visits, or server state. Forgetting the Jetpack on the phone is a separate action and does not revoke the verifier on the Jetpack.
 
-Temporary staging bench only: use iOS debug build 19 with automatic date and time, saved Wi-Fi and the matching P4 web/API/gateway deployment. In live GPS mode, choose Link Jetpack over authenticated BLE (`pc:1`). The phone supplies UTC for certificate checks. Enter the eight digits shown by the device on the staging website. Approve on the web, compare the six digits on both screens, then release and press BOOT only if identical. Otherwise cancel in the app. Finish enrollment explicitly on the website; `ps:proof` does not mean enrolled. No sync authorization is issued. Do not start USB replay during pairing. A reset loses the RAM-only signing key but does not remove a server record. Use only a disposable test identity. No eFuse, flash layout or persistent key changes.
+Temporary staging bench only: use iOS debug build 19 with automatic date and time, saved Wi-Fi and the matching P4 web/API/gateway deployment. In live GPS mode, choose Link Jetpack over authenticated BLE (`pc:1`). The phone supplies UTC for certificate checks. Enter the eight digits shown by the device on the staging website. Approve on the web, compare the six digits on both screens, then release and press BOOT only if identical. Otherwise cancel in the app. Finish enrollment explicitly on the website; `ps:proof` does not mean enrolled. No sync authorization is issued. Do not start replay during pairing. A reset loses the RAM-only signing key but does not remove a server record. Use only a disposable test identity. No eFuse, flash layout or persistent key changes.
 
 Send one command per line at 115200 baud with a newline or carriage return:
 
@@ -34,7 +34,7 @@ The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. 
 
 ## Authenticated BLE replay upload
 
-After the existing Security2 `jp-debug` session has returned `status`, the upload wire values are ASCII with no newline. `b:<count>:<sparks>:<sectors>:<crc32>` starts a RAM upload. `d:<decimal byte offset>:<lowercase hex bytes>` writes 1 to 64 bytes at the next offset. `e` validates the complete GPX replay payload and leaves it loaded but stopped. `x` discards it. A request accepted by the main-loop mailbox returns `QUEUED`; an occupied mailbox returns `BUSY`. Poll `?`: it returns `WAIT` while a request is pending or in the loop, then `OK:<decimal cumulative received bytes>` after `b`, `d`, `e` or `x`, or `ERR` after rejection. Counts, offsets, CRC, ordering, payload length and replay contents are bounded and validated. Uploads expire after 30 seconds without activity. An active ride blocks a new upload; a stopped route may be replaced. USB commands and the existing BLE controls remain separate.
+After the existing Security2 `jp-debug` session has returned `status`, the upload wire values are ASCII with no newline. `b:<count>:<sparks>:<sectors>:<crc32>` starts a RAM upload. `d:<decimal byte offset>:<lowercase hex bytes>` writes 1 to 64 bytes at the next offset. `e` validates the complete replay payload and leaves it loaded but stopped. `x` discards it. A request accepted by the main-loop mailbox returns `QUEUED`; an occupied mailbox returns `BUSY`. Poll `?`: it returns `WAIT` while a request is pending or in the loop, then `OK:<decimal cumulative received bytes>` after `b`, `d`, `e` or `x`, or `ERR` after rejection. Counts, offsets, CRC, ordering, payload length and replay contents are bounded and validated. Uploads expire after 30 seconds without activity. An active ride blocks a new upload; a stopped route may be replaced. Replay upload is BLE-only. Serial retains diagnostics and local playback controls but does not accept route data.
 
 The host bridge uses the same upload mailbox and loop as the BLE path. Compile it from `firmware` and pipe newline-framed wire requests into it:
 
@@ -45,11 +45,11 @@ printf 'b:2:1:1:00000000\n?\n' | /private/tmp/jetpack-ble-bridge
 
 The bridge prints one newline-framed response per input request. Its protocol values are the same no-newline ASCII values used by `jp-debug`.
 
-## Local playback (same sketch)
+## BLE playback (same sketch)
 
-On macOS close Serial Monitor, run `Play.command` with Python 3.9+, select a timestamped GPX and confirm the trusted Jetpack port. USB is not authenticated or encrypted. The local sender transfers only the first 10 km of horizontal distance, using relative grid coordinates and elapsed times. The shape is still sensitive. Never publish tracks or payloads. Use generated synthetic tracks for tests.
+An authenticated companion prepares the bounded replay payload and transfers it through `jp-debug`. Route shapes remain sensitive. Never publish tracks or payloads. Host tests use generated synthetic data only. The retired USB GPX sender and parser are no longer part of the firmware workflow.
 
-`ride` starts automatically after transfer and replays from RAM at original timing. Travel points up. The map, trail and rim arrow turn together under upright labels and the white and mint Delta. Its orange and yellow flame appears from 0.6 m/s during playback or while `sim` runs. Stops hold the last usable course, initially north. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
+Transfer loads the route into RAM without starting playback. Select **Play loaded route** (`ride`) to replay it at original timing. Travel points up. The map, trail and rim arrow turn together under upright labels and the white and mint Delta. Its orange and yellow flame appears from 0.6 m/s during playback or while `sim` runs. Stops hold the last usable course, initially north. Speed is derived between samples. The large number measures the nearest exposed Spark edge indicated by the rim arrow; the footer shows total distance and independent Spark/Sector counts. The screen targets 4 Hz. Segment breaks and gaps over five seconds hold position without linking or counting movement. `pause` freezes playback, `resume` continues, `stop` holds the frame, `gps` restores live diagnostics.
 
 The map continues behind the upright Dutch compass marks (red N, white O/Z/W). Three dots per quadrant mark 22.5-degree steps, with a larger diagonal dot. They follow the replay course, not the physical orientation of the device. The cyan arrow stays inside the compass. Bilinear sampling softens the rotating grid and trail while keeping labels sharp.
 
@@ -57,7 +57,7 @@ Replay Sparks start midnight blue if unexplored or steel blue if saved for this 
 
 `reset` returns to GPS and clears both bench visit histories, not device settings or the RAM source. Send `ride` again for a blank start. Without reset, the last replay's first-touch counts and payload CRC survive in NVS; reload the same route after power loss. A different replay replaces this single slot. The separate `sim` loop also persists visited cells, not the trail. No Mission import or sync.
 
-Limits: 2200 samples, 512 combined cells, 24 hours, local tracks only. Run `python3 -B replay/test_player.py` from firmware with `JETPACK_HOST` set to the compiled `tests/replay.cpp` executable for synthetic end-to-end testing.
+Limits: 2200 samples, 512 combined cells and 24 hours. Compile `tests/replay.cpp`, then run `JETPACK_HOST=<executable> python3 -B tests/check_ble_replay.py` from firmware for synthetic BLE upload and playback coverage. The test reaches 10 km, pauses, resumes to the end, rejects BLE reset and checks the local reset path.
 
 ## Wiring and build
 

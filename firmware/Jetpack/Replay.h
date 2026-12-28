@@ -8,9 +8,8 @@
 #endif
 
 namespace replay {
-// The Mac player converts GPX into three consecutive little-endian arrays:
-// timed points, then Sparks and Sectors ordered by first contact per layer.
-// The device reads from this RAM buffer instead of parsing XML during a ride.
+// BLE uploads three consecutive little-endian arrays: timed points, then
+// Sparks and Sectors ordered by first contact per layer.
 // ms is time from the start. x and y use Spark center spacing as one unit;
 // scale converts that unit to local ground meters. The high bit of flags
 // breaks the incoming segment; the remaining bits hold cumulative millimeters.
@@ -30,7 +29,7 @@ inline bool loaded,loading,active,dirty;
 inline uint32_t elapsed,last,painted;
 inline unsigned index,seen,large;
 inline bool uploadError;
-enum class UploadOwner : uint8_t { none, ble, usb };
+enum class UploadOwner : uint8_t { none, ble };
 inline UploadOwner uploadOwner=UploadOwner::none;
 inline uint32_t uploadLast;
 // Freeze the saved Spark prefix before the first sample of every ride.
@@ -108,7 +107,7 @@ inline void discardUpload() {
 
 inline bool uploadBegin(unsigned pointCount,unsigned sparkCount,unsigned sectorCount,uint32_t checksum,
                         uint32_t now) {
-  if (loading || uploadOwner==UploadOwner::usb || (active && state!=ended)) return false;
+  if (loading || (active && state!=ended)) return false;
   if (pointCount<2 || pointCount>2200 || !sparkCount || !sectorCount ||
       sparkCount>512 || sectorCount>512 || sparkCount+sectorCount>512) return false;
   active=false;
@@ -189,17 +188,15 @@ inline const char* find(const char* begin,const char* end,char wanted) {
 
 inline bool uploadCommand(const char* line,size_t length,uint32_t now) {
   auto reject=[&]() {
-    if (uploadOwner==UploadOwner::usb) return false;
     if (uploadOwner==UploadOwner::ble) {
       discardUpload(); uploadOwner=UploadOwner::none;
     }
     uploadError=true; return false;
   };
   if (!line || !length) return reject();
-  if (length==1 && line[0]=='e') return uploadOwner==UploadOwner::usb ? false : uploadFinish(now);
-  if (length==1 && line[0]=='x') return uploadOwner==UploadOwner::usb ? false : uploadAbort();
+  if (length==1 && line[0]=='e') return uploadFinish(now);
+  if (length==1 && line[0]=='x') return uploadAbort();
   if (line[0]=='b') {
-    if (uploadOwner==UploadOwner::usb) return false;
     const char* p=line+2; const char* end=line+length;
     if (length<3 || line[1]!=':') return reject();
     const char* a=find(p,end,':'); if (a==end) return reject();
@@ -211,7 +208,6 @@ inline bool uploadCommand(const char* line,size_t length,uint32_t now) {
     return true;
   }
   if (line[0]=='d') {
-    if (uploadOwner==UploadOwner::usb) return false;
     if (length<5 || line[1]!=':') return reject();
     const char* colon=find(line+2,line+length,':');
     if (colon==line+length || colon==line+2 || colon+1==line+length) return reject();
@@ -252,41 +248,9 @@ inline void advance(uint32_t now) {
 }
 inline bool reply(bool ok) {Serial.print(ok?"JP OK\n":"JP ERROR\n"); return true;}
 inline bool command(const char* line,uint32_t now) {
-  // USB sequence: hello -> load (sizes and checksum) -> :hex chunks ->
-  // finish (validate) -> ride. The return value means "command consumed",
-  // not success: JP OK / JP ERROR tell the sender whether to continue.
+  // Serial retains local playback controls and diagnostics. Route bytes enter
+  // only through the authenticated BLE upload mailbox.
   auto is=[&](const char* s){return !std::strcmp(line,s);};
-  if (is("hello")) {Serial.print("JP READY\n"); return true;}
-  if (!std::strncmp(line,"load ",5)) {
-    if (loading || uploadOwner!=UploadOwner::none || (active && state!=ended)) return reply(false);
-    unsigned pointCount=0, sparkCount=0, sectorCount=0, checksum=0;
-    char extra;
-    if (std::sscanf(line,"load %4u %3u %3u %8x%c",&pointCount,&sparkCount,&sectorCount,&checksum,&extra)!=4 ||
-        pointCount<2 || pointCount>2200 || !sparkCount || !sectorCount || sparkCount>512 || sectorCount>512 ||
-        sparkCount+sectorCount>512) return reply(false);
-    active=false; loaded=false; received=0; uploadError=false;
-    count=pointCount; sparks=sparkCount; sectors=sectorCount; crc=checksum;
-    expected=count*20+(sparks+sectors)*12;
-    loading=true; uploadOwner=UploadOwner::usb; uploadLast=now; return reply(true);
-  }
-  if (*line==':') {
-    size_t n=std::strlen(++line);
-    if (uploadOwner!=UploadOwner::usb || !loading || !n || n%2 || n>192 || n/2>expected-received) return reply(false);
-    const char* digits="0123456789abcdef";
-    for (unsigned i=0;i<n;i+=2) {
-      auto a=std::strchr(digits,line[i]),b=std::strchr(digits,line[i+1]);
-      if (!a || !b) {loading=false; uploadOwner=UploadOwner::none; uploadError=true; return reply(false);}
-      bytes[received++]=uint8_t((a-digits)*16+(b-digits));
-    }
-    uploadLast=now;
-    return reply(true);
-  }
-  if (is("finish")) {
-    if (uploadOwner!=UploadOwner::usb || !loading) return reply(false);
-    loading=false; uploadOwner=UploadOwner::none; uploadLast=now; loaded=received==expected && valid();
-    if (!loaded) uploadError=true;
-    return reply(loaded);
-  }
   if (is("ride")) {
     if (loading || uploadOwner!=UploadOwner::none) return reply(false);
     Progress p{};

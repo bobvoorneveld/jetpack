@@ -1,7 +1,7 @@
 // Jetpack | First Mission — ESP32S3 Dev Module, USB-to-UART programming port.
 // Start with setup() for wiring, then follow one pass through loop():
 //   GPS receiver -> GpsInput -> live diagnostics, even during playback.
-//   USB commands -> MissionBench -> built-in loop (sim) or uploaded route (ride).
+//   Serial or BLE controls -> MissionBench -> built-in loop or BLE replay.
 //   showStatus() -> one of those views owns the round display at a time.
 // Neither map needs a GPS fix. GPS SEARCH describes the receiver, not the ride.
 #include "MissionBench.h"

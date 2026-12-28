@@ -1,5 +1,6 @@
 #include "BenchHarness.h"
 #include "../Jetpack/Jetpack.ino"
+#include "../Jetpack/BleMailbox.h"
 #include <iostream>
 
 static void checkCourse() {
@@ -59,15 +60,26 @@ static void checkCourse() {
 int main(int argc,char**) {
   checkCourse();
   setup();
-  Serial.input="hello\n"; loop();
-  assert(contains(Serial.text,"JP READY"));
+  Serial.input="load 2 1 1 00000000\n"; loop();
+  assert(!replay::loading && !contains(Serial.text,"JP OK"));
   Serial.input="ride\n"; loop();
   assert(contains(Serial.text,"JP ERROR"));
   if (argc==1) return 0;
   std::string line;
   while (std::getline(std::cin,line)) {
-    Serial.text.clear(); Serial.input=line+"\n"; loop();
-    assert(contains(Serial.text,"JP OK"));
+    if (line.rfind("upload ",0)==0) {
+      char reply[32]{};
+      auto request=line.substr(7);
+      assert(bleMailbox::receive(reinterpret_cast<const uint8_t*>(request.data()),request.size(),reply,sizeof reply));
+      assert(!std::strcmp(reply,"QUEUED"));
+      bleMailbox::loop(clockNow++);
+      assert(bleMailbox::receive(reinterpret_cast<const uint8_t*>("?"),1,reply,sizeof reply));
+      assert(!std::strncmp(reply,"OK:",3));
+    } else if (line.rfind("control ",0)==0) {
+      auto control=line.substr(8);
+      assert(bench.remote(control.data(),control.size(),clockNow));
+      loop();
+    } else assert(false && "Unknown integration command");
   }
   assert(Panel::strips>=40);
   auto checkLabels=[] {
@@ -88,19 +100,20 @@ int main(int argc,char**) {
   clockNow+=10000; loop();
   checkLabels();
   assert(screenTFT.text.size()==prints);
-  assert(contains(Serial.text,"meters=80"));
+  assert(contains(Serial.text,"meters=1000"));
   // The fixture travels east. Its trail should extend down, not left.
   assert(Panel::frame[145][120]==0x07ff && Panel::frame[120][95]!=0x07ff);
-  Serial.input="pause\n"; loop(); clockNow+=5000; loop();
+  assert(bench.remote("pause",5,clockNow)); loop(); clockNow+=5000; loop();
   assert(Panel::frame[130][120]==0x07ff);
-  assert(contains(Serial.text,"PAUSE meters=80"));
-  Serial.input="resume\n"; loop(); clockNow+=2000000; loop();
+  assert(contains(Serial.text,"PAUSE meters=1000"));
+  assert(bench.remote("resume",6,clockNow)); loop(); clockNow+=2000000; loop();
   assert(contains(Serial.text,"END meters=10000"));
   assert(has(fresh) && !has(again));
-  Serial.input="ride\n"; loop();
+  assert(bench.remote("ride",4,clockNow)); loop();
   assert(has(again) && has(known) && !has(fresh));
+  assert(!bench.remote("reset",5,clockNow));
   Serial.input="reset\nride\n"; loop(); clockNow+=1000; loop();
   assert(has(fresh) && !has(known) && !has(again));
-  assert(contains(Serial.text,"sparks=1 sectors=1"));
-  puts("PASS: replay 10 km, pause, end, reset");
+  assert(contains(Serial.text,"sparks=2 sectors=1"));
+  puts("PASS: BLE replay 10 km, pause, end, reset");
 }
