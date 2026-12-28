@@ -2,6 +2,10 @@
 "Start over…" = "Start over…";
 "Reset your world?" = "Reset your world?";
 "Delete everything" = "Delete everything";
+"Map could not be loaded" = "Map could not be loaded";
+"Map could not be reset" = "Map could not be reset";
+"Your saved Missions were not changed. Reset is disabled to protect them." = "Your saved Missions were not changed. Reset is disabled to protect them.";
+"Your saved Missions and the map currently shown were not changed." = "Your saved Missions and the map currently shown were not changed.";
 "status" = "status request";
 "discovery" = "device search";
 "control" = "device control";

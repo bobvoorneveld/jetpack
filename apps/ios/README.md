@@ -4,6 +4,8 @@ The bike computer records routes. The iPhone app reads the private map and manag
 
 Upgrades keep existing Missions recorded by older app versions readable on the map ([#68](https://github.com/bobvoorneveld/jetpack/issues/68)). Do not delete the app or its local data during an upgrade test. Confirm that the old trail, Sparks and Sectors still appear, then check that backgrounding the app removes the live position and does not extend the stored Mission.
 
+If the Mission store cannot be read or decoded, the app reports the load failure and disables **Start over**. It leaves the store untouched so a recoverable or older file cannot be deleted as an apparently empty map. A failed reset also leaves the current map and Mission store unchanged and reports the failure.
+
 ## Verify on macOS
 
 From `apps/ios`, run `swift test -j 2` for the package tests. These do not build the complete iPhone app. Open `Jetpack.xcodeproj` in Xcode and build the `Jetpack` scheme separately. Keep signing overrides local. Installation and physical testing are separate steps.

@@ -51,6 +51,7 @@ struct Explore: View {
             } label: {
               Label("Start over…", systemImage: "trash")
             }
+            .disabled(!map.canReset)
           } label: {
             Image(systemName: "ellipsis.circle").font(.title2).frame(width: 44, height: 44)
           }
@@ -75,6 +76,16 @@ struct Explore: View {
     } message: {
       Text(
         "All local tracks, Sparks and Sectors will be permanently deleted. This cannot be undone.")
+    }
+    .alert(item: Binding(
+      get: { map.persistenceError },
+      set: { if $0 == nil { map.dismissPersistenceError() } }
+    )) { error in
+      Alert(
+        title: Text(error.title),
+        message: Text(error.message),
+        dismissButton: .default(Text("OK"), action: map.dismissPersistenceError)
+      )
     }
     .onChange(of: lifecycle, initial: true) {
       if lifecycle != .inactive { map.setForeground(lifecycle == .active) }

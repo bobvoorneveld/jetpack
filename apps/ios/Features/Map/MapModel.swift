@@ -1,6 +1,27 @@
 import CoreLocation
 import SwiftUI
 
+enum MapPersistenceError: String, Identifiable {
+  case load
+  case reset
+
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .load: String(localized: "Map could not be loaded")
+    case .reset: String(localized: "Map could not be reset")
+    }
+  }
+  var message: String {
+    switch self {
+    case .load:
+      String(localized: "Your saved Missions were not changed. Reset is disabled to protect them.")
+    case .reset:
+      String(localized: "Your saved Missions and the map currently shown were not changed.")
+    }
+  }
+}
+
 final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published private(set) var sparks = Set<Cell>()
   @Published private(set) var sectors = Set<Cell>()
@@ -14,15 +35,30 @@ final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
   @Published private(set) var position: CLLocation?
   @Published private(set) var heading = FlightHeading()
   @Published private(set) var wantsLocation = false
+  @Published private(set) var persistenceError: MapPersistenceError?
+  @Published private(set) var canReset = true
   private let store: MissionStore
   private let gps = CLLocationManager()
 
-  init(file: URL = URL.documentsDirectory.appending(path: "missions.jsonl")) {
-    store = MissionStore(file: file)
+  convenience override init() {
+    self.init(file: URL.documentsDirectory.appending(path: "missions.jsonl"))
+  }
+
+  convenience init(file: URL) {
+    self.init(store: MissionStore(file: file))
+  }
+
+  init(store: MissionStore) {
+    self.store = store
     super.init()
     gps.desiredAccuracy = kCLLocationAccuracyBest
     gps.delegate = self
-    try? store.load().forEach(apply)
+    do {
+      try store.load().forEach(apply)
+    } catch {
+      persistenceError = .load
+      canReset = false
+    }
   }
 
   func setForeground(_ active: Bool, authorization: CLAuthorizationStatus? = nil) {
@@ -95,12 +131,19 @@ final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
   }
 
   func resetWorld() {
+    guard canReset else { return }
     do {
       try store.clear()
       beginMission(nil)
       sparks.removeAll()
       sectors.removeAll()
       last = nil
-    } catch {}
+    } catch {
+      persistenceError = .reset
+    }
+  }
+
+  func dismissPersistenceError() {
+    persistenceError = nil
   }
 }

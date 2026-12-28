@@ -37,6 +37,10 @@
 "Reset your world?" = "Je wereld wissen?";
 "Cancel" = "Annuleer";
 "Delete everything" = "Alles wissen";
+"Map could not be loaded" = "Kaart kon niet worden geladen";
+"Map could not be reset" = "Kaart kon niet worden gewist";
+"Your saved Missions were not changed. Reset is disabled to protect them." = "Je opgeslagen Missions zijn niet gewijzigd. Wissen is uitgeschakeld om ze te beschermen.";
+"Your saved Missions and the map currently shown were not changed." = "Je opgeslagen Missions en de getoonde kaart zijn niet gewijzigd.";
 "All local tracks, Sparks and Sectors will be permanently deleted. This cannot be undone." = "Alle lokale ritten, Sparks en Sectors worden definitief verwijderd. Dit kun je niet ongedaan maken.";
 "status" = "status opvragen";
 "discovery" = "apparaat zoeken";
