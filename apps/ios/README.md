@@ -1,0 +1,19 @@
+# Jetpack iPhone companion
+
+The bike computer is the intended recorder. The app displays the private map and manages the device. Existing phone recordings must remain readable when the legacy recording controls are removed ([#68](https://github.com/bobvoorneveld/jetpack/issues/68)). Do not delete the app or its local data as part of an upgrade test.
+
+## Verify on macOS
+
+From `apps/ios`, run `swift test -j 2` for the package tests. These do not build the complete iPhone app. Open `Jetpack.xcodeproj` in Xcode and build the `Jetpack` scheme separately. Keep signing overrides local. Installation and physical testing are separate steps.
+
+## Hardware replay (Debug only)
+
+Use the [round display firmware](../../firmware/README.md), not the separate GPS or Wi-Fi experiments. Connect over Bluetooth, choose a timestamped synthetic GPX in Files, wait for the transfer confirmation, then select **Geladen route afspelen** in the Dutch UI. **Start simulatie** is a different action. The transfer uses Bluetooth, not Wi-Fi, and is limited to the first 10 km. Check pause, resume, stop and the end state on the device. Never publish tracks, pairing codes or diagnostic screenshots.
+
+Bluetooth access, Wi-Fi association and account enrollment are separate. A successful replay does not verify Mission recording, server upload or account ownership. See [the contributor guide](../../AGENTS.md) for handoff requirements.
+
+## Local trust restart
+
+Firmware 0.5.13 restarts about three seconds after it saves local trust. Keep the Jetpack sheet open. Build 23 ends the bootstrap connection when it receives authenticated `lt:saved`, waits five seconds, then searches again for the exact newly saved device. It retries discovery or transport failures twice. Controls stay disabled until a Security 2 session returns `lt:trusted`.
+
+Automatic reconnect never falls back to QR pairing and never removes the saved credential. Closing the sheet or starting another search cancels pending restart work. If all three attempts fail, use **Find Jetpack** to start a new attempt.

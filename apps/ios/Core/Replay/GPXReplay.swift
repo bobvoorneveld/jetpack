@@ -56,6 +56,12 @@ struct ReplayPayload: Sendable {
 }
 
 struct ReplayTransfer {
+  private var confirmedBytes: UInt32 = 0
+  var progress: Double {
+    guard totalBytes > 0 else { return 0 }
+    // Reserve the final percent for Jetpack's validation reply.
+    return min(isComplete ? 1 : 0.99, Double(confirmedBytes) / Double(totalBytes))
+  }
   static let maxSafeRetries = 3
 
   private struct Command {
@@ -136,6 +142,7 @@ struct ReplayTransfer {
       return "?"
     case let .ok(received):
       guard received == expectedReceivedBytes else { throw ReplayTransferError.rejected }
+      confirmedBytes = received
       safeRetryCount = 0
       if cancelled && !aborting {
         return abortAfterCompletedRequest()

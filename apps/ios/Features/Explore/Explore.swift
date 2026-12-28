@@ -8,6 +8,7 @@ struct Explore: View {
   @AppStorage("instrument") private var legacyInstrument = 0
   #if os(iOS) && DEBUG
   @State private var showBench = false
+  @State private var reconnect = BenchReconnect()
   #endif
   @State private var confirmReset = false
   @Environment(\.scenePhase) private var lifecycle
@@ -80,7 +81,13 @@ struct Explore: View {
     }
     .preferredColorScheme(theme == .nightFlight ? .dark : nil)
     #if os(iOS) && DEBUG
-    .sheet(isPresented: $showBench) { WiFiSetup() }
+    .sheet(isPresented: $showBench) { WiFiSetup(reconnect: reconnect) }
+    .onChange(of: lifecycle) { if lifecycle == .background { reconnect.enterBackground() } }
+    .task(id: reconnect.deadline) {
+      guard let deadline = reconnect.deadline else { return }
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      if reconnect.deadline == deadline { reconnect.clear() }
+    }
     #endif
     .alert("Reset your world?", isPresented: $confirmReset) {
       Button("Cancel", role: .cancel) {}

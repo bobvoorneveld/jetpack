@@ -60,6 +60,20 @@ private let syntheticGPX: String = {
   #expect(BenchReplayResponse("OK:123x") == nil)
 }
 
+@Test func replayProgressOnlyCountsConfirmedBytes() throws {
+  let payload = try GPXReplay.parse(Data(syntheticGPX.utf8))
+  var transfer = ReplayTransfer(payload: payload, chunkSize: 8)
+  _ = transfer.start()
+  _ = try transfer.receive(.queued)
+  _ = try transfer.receive(.ok(0))
+  #expect(transfer.progress == 0)
+  _ = try transfer.receive(.queued)
+  _ = try transfer.receive(.wait)
+  #expect(transfer.progress == 0)
+  _ = try transfer.receive(.ok(8))
+  #expect(transfer.progress == 8 / Double(payload.data.count))
+}
+
 @Test func replayTransferPollsEveryQueuedCommandAndFinishesLoaded() throws {
   let payload = try GPXReplay.parse(Data(syntheticGPX.utf8))
   var transfer = ReplayTransfer(payload: payload, chunkSize: 64)
@@ -71,6 +85,7 @@ private let syntheticGPX: String = {
   var commandCount = 0
   var usedWait = false
   while let command = outgoing {
+    #expect(transfer.progress < 1)
     #expect(!command.contains("\n"))
     commandCount += command == "?" ? 0 : 1
     if command == "?", !usedWait {
@@ -84,6 +99,7 @@ private let syntheticGPX: String = {
   }
 
   #expect(commandCount > 1)
+  #expect(transfer.progress == 1)
   #expect(transfer.isComplete)
   #expect(transfer.expectedReceivedBytes == UInt32(payload.data.count))
 }
