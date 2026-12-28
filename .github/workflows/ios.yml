@@ -1,0 +1,86 @@
+name: iOS verification
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      ios: ${{ steps.scope.outputs.ios }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: node --test .github/tests/ios.test.mjs
+      - name: Select iOS verification
+        id: scope
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          selected=false
+          if [[ "$EVENT_NAME" == workflow_dispatch || "$BASE_SHA" =~ ^0+$ ]]; then
+            BASE_SHA=$(git hash-object -t tree /dev/null)
+          fi
+          paths=(apps/ios)
+          if [[ -d apps/ios ]]; then
+            paths+=(.github/workflows/ios.yml .github/tests/ios.test.mjs)
+          fi
+          changes=$(git diff --name-only "$BASE_SHA" HEAD -- "${paths[@]}")
+          if [[ ! -d apps/ios && -z "$changes" ]]; then
+            reason='iOS absent; skipped'
+          elif [[ -z "$changes" ]]; then
+            reason='iOS unchanged; skipped'
+          else
+            project=apps/ios/Jetpack.xcodeproj
+            for path in apps/ios/Package.swift "$project/project.pbxproj" \
+              "$project/xcshareddata/xcschemes/Jetpack.xcscheme" \
+              "$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"; do
+              if [[ ! -s "$path" ]]; then
+                echo "::error::Missing $path" >&2
+                exit 1
+              fi
+            done
+            selected=true
+            reason='iOS verification required'
+          fi
+          echo "ios=$selected" >> "$GITHUB_OUTPUT"
+          echo "$reason" >> "$GITHUB_STEP_SUMMARY"
+
+  ios:
+    needs: changes
+    if: needs.changes.outputs.ios == 'true'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Swift package tests and unsigned iOS Debug build
+        working-directory: apps/ios
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(xcodebuild -version)
+          echo "$version"
+          [[ "$version" =~ ^Xcode[[:space:]]+([0-9]+) ]] && major=${BASH_REMATCH[1]}
+          if (( ${major:-0} < 26 )); then
+            echo '::error::Xcode 26 or newer is required'
+            exit 1
+          fi
+          swift test -j 2
+          xcodebuild -project Jetpack.xcodeproj -scheme Jetpack \
+            -configuration Debug -destination 'generic/platform=iOS' -jobs 2 \
+            -onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
