@@ -4,7 +4,7 @@ Hummingbird listens on `127.0.0.1:18080`. `GET /health` checks process liveness,
 
 ## Verify from apps/api
 
-Use Swift 6.1, Python 3.11+ with a disposable virtual environment, Linux with `libargon2.so.1` and the system CA bundle, local Docker Engine via `/var/run/docker.sock`, and a free loopback port (`JETPACK_TEST_PORT`, default 28135). The smoke harness refuses staging port 18080.
+Use Swift 6.1, Python 3.11+ with a disposable virtual environment, Linux with `libargon2.so.1`, `libsodium.so.23` (libsodium 1.0.18 or newer with that ABI) and the system CA bundle, local Docker Engine via `/var/run/docker.sock`, and a free loopback port (`JETPACK_TEST_PORT`, default 28135). The smoke harness refuses staging port 18080.
 
 ```sh
 python3 -m venv "$TMPDIR/jetpack-passkey-test"
@@ -27,6 +27,7 @@ PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/001_identit
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/002_email_credentials.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/003_temporary_credentials.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/004_passkeys.sql
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/005_pairing.sql
 # Switch PGUSER and PGPASSWORD to the application credentials.
 swift run -j 2 JetpackAPI
 ```
@@ -35,7 +36,7 @@ swift run -j 2 JetpackAPI
 
 Set `JETPACK_EMAIL_AUTH=1` and `JETPACK_AUTH_ORIGIN` to one exact HTTPS origin: `https://localhost` or `https://127.0.0.1` with an optional port, or exactly `https://staging.jetpack.bobvoorneveld.nl`. No trailing slash. This does not change the loopback listener or provide HTTPS termination. Browser use requires a trusted same-origin HTTPS frontend. Missing or invalid settings disable cookie access and return 503 for auth mutations. The existing bearer lookup remains independent.
 
-Every auth POST needs the configured Origin and `X-Jetpack-CSRF: 1`. POST `/v1/auth/login` with JSON `email` and `password`; success sets an eight-hour Secure, HttpOnly, SameSite=Strict cookie. GET `/v1/me` accepts that cookie. POST `/v1/auth/logout` revokes only the supplied user session and clears the cookie. Only the binary SHA-256 digest of the random token is stored. Device sessions are never accepted as user identities. Persistent pairing is separate. The two-connection PostgresNIO pool uses a two-second cancellation timer for pool waits, not a hard network deadline.
+Every auth POST needs the configured Origin and `X-Jetpack-CSRF: 1`. POST `/v1/auth/login` with JSON `email` and `password`; success sets an eight-hour Secure, HttpOnly, SameSite=Strict cookie. GET `/v1/me` accepts that cookie. POST `/v1/auth/logout` revokes only the supplied user session and clears the cookie. Only the binary SHA-256 digest of the random token is stored. Device sessions are never accepted as user identities. Pairing requires the same enabled browser configuration. The two-connection PostgresNIO pool uses a two-second cancellation timer for pool waits, not a hard network deadline.
 
 ### First sign-in
 
@@ -68,6 +69,31 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
 ```
 
 All four JSON POSTs under `/v1/auth/passkey` require the same exact Origin and `X-Jetpack-CSRF: 1` as password login. Use same-origin cookies. `register/options` takes `{"password":"…"}` and requires an active user cookie plus current non-temporary password. `login/options` takes `{}` and sets a short-lived HttpOnly `__Host-jetpack-challenge` cookie, replacing the previous login ceremony cookie. Each returns `{options, challengeId}`. Use the standard WebAuthn JSON conversion helpers for creation/request options and credential serialization. `register/verify` and `login/verify` take `{credential, challengeId}`. Registration requires that same still-active session. Login requires the matching browser cookie and discoverable user handle. Both require UV and return 204 on success; only login issues the normal session cookie. Registration offers ES256. A consumed challenge cannot be retried; request new options. Password login remains available.
+
+## Hosted pairing (P4)
+
+Apply 005 once after 004. Keep the existing application grants above and add:
+
+```sql
+GRANT SELECT, INSERT, UPDATE (state, code, secret_digest, account, approval, nonce, comparison, accepted, failures)
+    ON public.pairing TO jetpack_api;
+GRANT SELECT, INSERT, DELETE ON public.pairing_attempts TO jetpack_api;
+GRANT SELECT, INSERT (user_id, public_key, name, model), UPDATE (revoked_at) ON public.devices TO jetpack_api;
+```
+
+See the [P4 protocol](../../docs/pairing/README.md) for POST routes, payloads, signing bytes and errors. Set the email auth configuration above. **Only expose via a trusted same-origin TLS gateway** that overwrites `X-Real-IP` with one IPv4 or IPv6 address, rejects ambiguous credentials and never logs headers, bodies, query strings or request paths. Keep the backend loopback-only. Do not log bound SQL parameters. The gateway must never publish `POST /internal/pairing/invalid`: internally send only the source IP and an empty body when rejecting nonempty Authorization before proxying. It uses the same durable invalid-device budget as an incorrect pairing secret; do not intercept and count backend 401s again.
+
+- Browser: use the user session cookie, `X-Jetpack-CSRF: 1` and `X-Jetpack-Account` equal to the UUID returned by `/v1/me`. The UUID only constrains a live locked session; it is not a credential. Require exact configured Origin on mutations. Same-origin GET may omit Origin. Fetch metadata, if present, must say `same-origin`.
+- Device: do not send cookies, account or CSRF. Creation is anonymous; use `Authorization: Pairing <deviceSecret>` only for device status, confirmation and cancellation. Supply JSON up to 4096 bytes; labels must be nonblank, at most 128 UTF-8 bytes and free of control/format characters. Use libsodium Ed25519 detached signing. No endpoint issues sync access.
+- `GET /v1/devices` returns `{"devices":[{"deviceId":"…","fingerprint":"…","name":"…","model":"…"}]}` for active enrollments only. Pre-005 rows without verified keys remain stored but are not P4 enrollments. `DELETE /v1/devices/{deviceId}` returns 204, revokes linked sessions and closes outstanding invitations in one transaction. Re-pairing requires a new invitation.
+
+For this small service a transaction advisory lock serializes P4 operations across API processes, including rolling budget checks. Keep PostgreSQL's default READ COMMITTED isolation. Closed records retain terminal status but not secret digests or challenge proofs. Expiry cleanup runs on pairing traffic; budget keys are hashed and stale attempts are removed on budget checks. Plan retention for terminal rows before production. Additional services writing these tables must coordinate locking and check revocation.
+
+The invalid-device limit counts failures, not all device traffic. Gateway rejections and mixed principals debit the source directly. On device routes a syntactically valid request and invitation ID are required before checking the secret; malformed payloads get 400 without testing the credential. An unknown ID or wrong secret debits the same source budget (five 401s per rolling minute, then 429 with `Retry-After`). A rejected confirmation for an approved invitation also consumes a proof attempt unless already source-throttled. Correctly authenticated devices remain able to cancel regardless of either failure budget. Valid credentials do not reset those budgets.
+
+The four-second admission timer covers pool acquisition and BEGIN only. After admission, PostgreSQL bounds individual statements to two seconds; there is no independent application timer racing COMMIT. A known storage failure or explicit database rejection returns 503. A lost COMMIT acknowledgement returns 504 `{"error":"outcome_unknown"}`. Reconcile enrollment or unlink through authenticated inventory after 504 or a lost response; never assume rollback or blindly retry. Authorization and invitation deadlines are checked at the transition under lock, not when a receipt reaches the caller.
+
+`JETPACK_P4_ONLY=1 python3 -B infra/smoke.py` runs the focused disposable fixture after building; ordinary smoke includes it. Tests use synthetic software keys, not a physical button, browser or deployed gateway.
 
 ## Full-chain browser verification
 
