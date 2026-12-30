@@ -63,6 +63,65 @@ func syncDatabaseAccess() async throws {
     let bike = try await enroll(alice), sibling = try await enroll(alice), other = try await enroll(bob)
     try await check(b, bob, .uploadMission(device: other), allowed: false)
     let deviceToken = try await session(alice, device: bike)
+    let reader = try await session(alice)
+    let saved = try await db.saveMission(missionBytes, token: deviceToken, device: bike, logger: logger)
+    try #require(saved == true)
+    let fresh = try #require(identityDatabase())
+    let service2 = Task { await fresh.run() }
+    defer { service2.cancel() }
+    let result = try await fresh.history(missionID, token: reader, owner: alice, logger: logger)
+    let stored = try #require(result)
+    #expect(stored.device == bike)
+    #expect(stored.original == missionBytes)
+    #expect(stored.mission.events.map(\.kind) == [.start, .pause, .resume, .stop])
+    #expect(stored.mission.fixes.map(\.elapsed) == [0, 1000, 59999, 60000, 60000, 90000, 90451])
+    #expect(stored.mission.fixes.map(\.segment) == [0, 0, 0, 0, 0, 1, 1])
+    let rows = try await fresh.query("""
+        SELECT format_major, format_minor, start_utc_ms, duration_ms, fix_count
+        FROM public.missions WHERE user_id = \(alice) AND device_id = \(bike) AND mission_id = \(missionID)
+        """).collect()
+    let metadata = try #require(rows.first).decode((Int16, Int16, Int64, Int64, Int32).self)
+    #expect(metadata == (1, 0, 1_700_000_000_123, 91_000, 7))
+
+    for (token, owner) in [(deviceToken, alice), (b, alice), (b, bob), (reader, bob)] {
+        let denied = try await db.history(missionID, token: token, owner: owner, logger: logger)
+        #expect(denied == nil)
+    }
+    let stranger = try await session(bob, device: other)
+    let siblingToken = try await session(alice, device: sibling)
+    for (token, target) in [(deviceToken, sibling), (reader, bike), (stranger, bike)] {
+        let denied = try await db.saveMission(missionBytes, token: token, device: target, logger: logger)
+        #expect(denied == nil)
+    }
+    let alternate = changed(3, 10, 111) // different extension, same Mission UUID
+    let independent = try await db.saveMission(alternate, token: stranger, device: other, logger: logger)
+    #expect(independent == true)
+    let theirs = try await db.history(missionID, token: b, owner: bob, logger: logger)
+    #expect(theirs?.original == alternate)
+    #expect(theirs?.device == other)
+    for (token, target) in [(siblingToken, sibling), (deviceToken, bike)] {
+        do {
+            let conflict = try await db.saveMission(alternate, token: token, device: target, logger: logger)
+            #expect(conflict == false)
+        } catch { Issue.record("Collision should refuse insertion without a database error") }
+    }
+    let unchanged = try await db.history(missionID, token: reader, owner: alice, logger: logger)
+    #expect(unchanged?.original == missionBytes)
+    #expect(unchanged?.device == bike)
+
+    let delayedFile = changed(0, 8, 0x13)
+    let delayedID = try MissionHeader(delayedFile).id
+    let briefDevice = try await session(alice, device: bike, lifetime: 1)
+    let rolledBack = try await db.saveMission(delayedFile, token: briefDevice, device: bike, logger: logger)
+    #expect(rolledBack == nil)
+    let missing = try await fresh.history(delayedID, token: reader, owner: alice, logger: logger)
+    #expect(missing == nil)
+    for invalid in [delayedFile.dropLast(), changed(0, 4, 2)] {
+        await #expect(throws: MissionError.self) {
+            _ = try await db.saveMission(invalid, token: deviceToken, device: bike, logger: logger)
+        }
+    }
+
     let upload = SyncOperation.uploadMission(device: bike)
     for operation in [upload, .syncDiscoveries] {
         try await check(deviceToken, alice, operation, device: bike, allowed: true)
@@ -86,6 +145,15 @@ func syncDatabaseAccess() async throws {
     try await check(active, alice, upload, device: bike, allowed: true)
     _ = try await db.query("UPDATE public.devices SET revoked_at=now() WHERE id=\(bike)").collect()
     try await check(active, alice, upload, allowed: false)
+    let newFile = changed(0, 8, 0x14) // unused UUID, not a duplicate refusal
+    let newID = try MissionHeader(newFile).id
+    let revokedSave = try await db.saveMission(newFile, token: active, device: bike, logger: logger)
+    #expect(revokedSave == nil)
+    let absent = try await fresh.history(newID, token: reader, owner: alice, logger: logger)
+    #expect(absent == nil)
+    let retained = try await fresh.history(missionID, token: reader, owner: alice, logger: logger)
+    #expect(retained?.device == bike)
+    #expect(retained?.original == missionBytes)
     try await check(active, alice, .syncDiscoveries, allowed: false)
     try await check(session(bob, device: other), bob, .syncDiscoveries, device: other, allowed: true)
 
