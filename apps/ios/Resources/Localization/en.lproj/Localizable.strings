@@ -75,6 +75,7 @@
 "Compare this code with Jetpack: %@" = "Compare this code with Jetpack: %@";
 "Press BOOT on Jetpack only if both six-digit codes match." = "Press BOOT on Jetpack only if both six-digit codes match.";
 "Cancel remembering" = "Cancel remembering";
+"Checking whether Jetpack saved the pairing…" = "Checking whether Jetpack saved the pairing…";
 "Jetpack is restarting. Reconnecting automatically…" = "Jetpack is restarting. Reconnecting automatically…";
 "Jetpack restarted and reconnected securely." = "Jetpack restarted and reconnected securely.";
 "Automatic reconnection stopped. Find Jetpack to try again." = "Automatic reconnection stopped. Find Jetpack to try again.";

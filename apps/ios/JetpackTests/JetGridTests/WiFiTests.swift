@@ -2,6 +2,28 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func interruptedEnrollmentOnlyRecoversThePendingKey() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "A", count: 64)))
+  var trust = LocalTrustFlow()
+  #expect(trust.interruptedEnrollment == nil)
+  _ = trust.begin(key, report: "GPS lt:open")
+  #expect(trust.interruptedEnrollment == nil)
+  trust.acceptReply("QUEUED")
+  #expect(trust.interruptedEnrollment == key)
+  trust.resume(report: "GPS lt:wait:123456")
+  #expect(trust.interruptedEnrollment == key)
+  #expect(!trust.isTrusted)
+  var cancelled = trust
+  _ = cancelled.cancel()
+  cancelled.resume(report: "GPS lt:wait:123456")
+  #expect(cancelled.interruptedEnrollment == nil)
+  trust.resume(report: "GPS lt:error")
+  #expect(trust.interruptedEnrollment == nil)
+  var existing = LocalTrustFlow(credential: key)
+  existing.resume(report: "GPS lt:wait:123456")
+  #expect(existing.interruptedEnrollment == nil)
+}
+
 @Test func savedTrustManagementSurvivesDisconnectAndTransportFailure() {
   var flow = WiFiFlow()
   for step in [WiFiFlow.Step.idle, .failed, .devices, .networks, .success] {

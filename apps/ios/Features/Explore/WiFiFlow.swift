@@ -53,6 +53,14 @@ struct LocalTrustFlow {
   private(set) var credential: LocalTrustCredential?
   private(set) var phase: Phase = .idle
   var isTrusted: Bool { phase == .trusted }
+  private var enrollmentQueued = false
+  var interruptedEnrollment: LocalTrustCredential? {
+    guard enrollmentQueued else { return nil }
+    switch phase {
+    case .polling, .waiting: return credential
+    default: return nil
+    }
+  }
 
   init(credential: LocalTrustCredential? = nil) {
     self.credential = credential
@@ -68,7 +76,9 @@ struct LocalTrustFlow {
   @discardableResult mutating func acceptReply(_ reply: String?) -> LocalTrustCredential? {
     guard phase == .sending else { return nil }
     switch reply {
-    case "QUEUED": phase = .polling
+    case "QUEUED":
+      enrollmentQueued = true
+      phase = .polling
     case "ERR", "BUSY":
       let rejected = credential
       credential = nil
@@ -81,6 +91,7 @@ struct LocalTrustFlow {
 
   @discardableResult mutating func resume(report: String) -> LocalTrustStatus? {
     guard let status = LocalTrustStatus.parse(report) else { return nil }
+    if [.saved, .trusted, .error, .off].contains(status) { enrollmentQueued = false }
     switch status {
     case .open: if phase == .ambiguous { phase = .sending }
     case .waiting(let code): phase = .waiting(code)
@@ -96,11 +107,13 @@ struct LocalTrustFlow {
       if case .waiting = phase { return true }
       return false
     }() else { return nil }
+    enrollmentQueued = false
     phase = .cancelled
     return "tstop"
   }
 
   mutating func disconnect() {
+    enrollmentQueued = false
     if phase == .trusted { phase = .idle }
   }
 }

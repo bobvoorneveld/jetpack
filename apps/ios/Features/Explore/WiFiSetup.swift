@@ -111,11 +111,26 @@ private struct LocalTrustKeychain {
     diagnosticLogger.debug("\(event.rawValue, privacy: .public)")
   }
 
+  var recoveringRestart: Bool { restartToken != nil }
+
+  private func recoverInterruptedEnrollment() -> Bool {
+    guard !requiresSavedTrust, let key = trust.interruptedEnrollment else { return false }
+    // A missing acknowledgement is not proof of persistence. Verify on a fresh session.
+    flow.cancel()
+    trust = LocalTrustFlow()
+    scheduleRestart(for: key)
+    restartMessage = String(localized: "Checking whether Jetpack saved the pairing…")
+    close(preserveRestart: true)
+    return true
+  }
+
   private func fail(_ stage: BenchDiagnosticStage, _ category: BenchDiagnosticErrorCategory, underlying: Error? = nil) {
     if let restartToken {
       retryRestart(restartToken)
       return
     }
+    if category == .transport, stage == .disconnect || stage == .firstStatusReply,
+       recoverInterruptedEnrollment() { return }
     let alreadyFailed = flow.diagnosticFailureStage != nil
     flow.fail(stage, category: category, underlying: underlying)
     tearDownConnection()
@@ -182,6 +197,7 @@ private struct LocalTrustKeychain {
         self.retryRestart(restartToken)
         return
       }
+      if operation == "status", self.recoverInterruptedEnrollment() { return }
       self.flow.fail(.timeout, category: .timeout, operation: operation)
       self.tearDownConnection()
       self.log(.timeout)
@@ -692,7 +708,7 @@ struct WiFiSetup: View {
                 .font(.footnote).foregroundStyle(.secondary)
             }
           }
-          if link.trust.phase == .saved && link.flow.step == .idle {
+          if link.recoveringRestart || (link.trust.phase == .saved && link.flow.step == .idle) {
             EmptyView()
           } else {
             Text("Press BOOT after startup. Match the name on the display.")
@@ -881,7 +897,7 @@ struct WiFiSetup: View {
       }
       .onReceive(timer) { _ in link.send("status") }
       .onChange(of: link.flow.step) { _, step in
-        if step == .idle && link.trust.phase == .saved { reconnect.clear() }
+        if step == .idle && (link.recoveringRestart || link.trust.phase == .saved) { reconnect.clear() }
         if step == .failed { parseTask?.cancel(); parseTask = nil }
       }
       .onDisappear { parseTask?.cancel(); parseTask = nil; link.close(); proof = ""; password = "" }

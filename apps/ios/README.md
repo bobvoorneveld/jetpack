@@ -18,6 +18,8 @@ Bluetooth access, Wi-Fi association and account enrollment are separate. A succe
 
 ## Local trust restart
 
+Build 25 also checks the newly queued key if a status request times out or the Bluetooth transport drops while waiting for confirmation. This is not a successful pairing until the exact saved Jetpack authenticates again. The app does not resend enrollment or bypass BOOT. Test on hardware with Wi-Fi disconnected, compare both codes locally, confirm with BOOT and wait for verified trust without a manual search.
+
 Saved Jetpacks is also available while disconnected, after a failed connection and in the device list. Forgetting a key requires confirmation and only affects this iPhone. Wait for automatic restart recovery to finish before managing keys.
 
 In Debug build 24, Remember Jetpack works over authenticated bootstrap Bluetooth even with `WiFi:off`. Firmware 0.5.13 still needs a configured network (`setup:0 wc:1`) and must offer `lt:open`. Compare all six digits locally and press BOOT only on a match. This does not link a server account.
