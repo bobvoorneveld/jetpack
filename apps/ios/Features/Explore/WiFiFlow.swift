@@ -233,7 +233,7 @@ struct BenchQueue<Action> {
   private(set) var busy = false
   mutating func start(_ action: Action?) -> Bool {
     guard !busy else { return false }
-    busy = action != nil
+    busy = true
     if running { pending = action; return false }
     running = true
     return true

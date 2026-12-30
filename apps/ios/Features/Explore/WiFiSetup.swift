@@ -83,6 +83,10 @@ private struct LocalTrustKeychain {
   @Published var trustMessage = ""
   @Published private(set) var restartMessage = ""
   @Published private(set) var statusReady = false
+  @Published private(set) var diagnosticRecords: [JetpackDiagnosticRecord] = []
+  @Published private(set) var diagnosticsLoaded = false
+  @Published private(set) var diagnosticsFetching = false
+  @Published private(set) var diagnosticsError = ""
   @Published private var queue = BenchQueue<() -> Void>()
   var busy: Bool { queue.busy }
   private var peer: ESPDevice?
@@ -98,6 +102,9 @@ private struct LocalTrustKeychain {
   private var qrTarget: WiFiFlow.QRTarget?
   private var rejectedTrustIDs: Set<String> = []
   private var trustTimeout: Task<Void, Never>?
+  private var diagnosticsTimeout: Task<Void, Never>?
+  private var diagnosticsRequestToken = 0
+  private var diagnosticsCollector: JetpackDiagnosticCollector?
   private var restartTask: Task<Void, Never>?
   private var restart = LocalTrustRestartReconnect()
   private var restartToken: Int?
@@ -110,6 +117,11 @@ private struct LocalTrustKeychain {
   }
 
   var controlsAuthenticated: Bool { !requiresSavedTrust || trust.isTrusted }
+  var diagnosticsAvailable: Bool {
+    requiresSavedTrust && trust.isTrusted &&
+      LocalTrustStatus.parse(report) == .trusted &&
+      peer?.isSessionEstablished() == true
+  }
   var trustPending: Bool {
     switch trust.phase {
     case .sending, .polling, .waiting, .saved: return true
@@ -165,6 +177,7 @@ private struct LocalTrustKeychain {
     }
     trustTimeout?.cancel()
     trustTimeout = nil
+    purgeDiagnostics()
     trust.disconnect()
     attempt?.endAttempt()
     attempt = nil
@@ -186,6 +199,17 @@ private struct LocalTrustKeychain {
     explicitSource = nil
     qrTarget = nil
     automaticEnrollment = BenchAutoEnrollment()
+  }
+
+  private func purgeDiagnostics() {
+    diagnosticsTimeout?.cancel()
+    diagnosticsTimeout = nil
+    diagnosticsRequestToken += 1
+    diagnosticsCollector = nil
+    diagnosticRecords = []
+    diagnosticsLoaded = false
+    diagnosticsFetching = false
+    diagnosticsError = ""
   }
 
   func close(failed: Bool = false, preserveRestart: Bool = false) {
@@ -347,7 +371,7 @@ private struct LocalTrustKeychain {
   }
 
   func send(_ verb: String) {
-    guard let peer, !busy, flow.permits(verb, report: report), peer.isSessionEstablished() else { return }
+    guard let peer, !busy, !diagnosticsFetching, flow.permits(verb, report: report), peer.isSessionEstablished() else { return }
     let action: (() -> Void)? = verb == "status" ? nil : { [weak self] in self?.send(verb) }
     guard queue.start(action) else { return }
     let step = flow.step
@@ -372,6 +396,9 @@ private struct LocalTrustKeychain {
           self.report = text
           let previous = self.trust.credential
           let trustStatus = self.trust.resume(report: text)
+          if self.requiresSavedTrust && trustStatus != .trusted {
+            self.purgeDiagnostics()
+          }
           if !self.requiresSavedTrust, let previous, self.trust.credential == nil {
             self.trustTimeout?.cancel()
             if self.trustStore.remove(previous) {
@@ -608,6 +635,123 @@ private struct LocalTrustKeychain {
     }
   }
 
+  var diagnosticsText: String {
+    (["seconds,eventID,detail,freeKiB,largestKiB"] + diagnosticRecords.map(\.text)).joined(separator: "\n")
+  }
+
+  func fetchDiagnostics() {
+    guard diagnosticsAvailable, !busy, !diagnosticsFetching else { return }
+    var collector = JetpackDiagnosticCollector()
+    let command = collector.begin()
+    guard queue.start({}) else { return }
+    diagnosticsCollector = collector
+    diagnosticRecords = []
+    diagnosticsLoaded = false
+    diagnosticsError = ""
+    diagnosticsFetching = true
+    sendDiagnosticRequest(command)
+  }
+
+  func clearDiagnostics() {
+    guard diagnosticsAvailable, !busy, !diagnosticsFetching,
+          let peer else { return }
+    guard queue.start({}) else { return }
+    diagnosticsError = ""
+    diagnosticsFetching = true
+    diagnosticsRequestToken += 1
+    let token = diagnosticsRequestToken
+    diagnosticsTimeout?.cancel()
+    diagnosticsTimeout = Task { [weak self, weak peer] in
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
+      guard let self, !Task.isCancelled, self.diagnosticsRequestToken == token else { return }
+      self.finishDiagnostics(error: String(localized: "Diagnostics timed out."))
+    }
+    peer.sendData(path: "jp-debug", data: Data("logclear".utf8)) { [weak self, weak peer] data, error in
+      DispatchQueue.main.async {
+        guard let self, let peer, self.peer === peer, self.diagnosticsRequestToken == token,
+              self.diagnosticsFetching else { return }
+        guard self.diagnosticsAvailable else {
+          self.finishDiagnostics(error: String(localized: "Diagnostics session ended."))
+          return
+        }
+        self.diagnosticsTimeout?.cancel()
+        self.diagnosticsTimeout = nil
+        guard error == nil, let data, data.count == 7,
+              let reply = String(data: data, encoding: .ascii), reply == "CLEARED" else {
+          self.finishDiagnostics(error: String(localized: "Diagnostics are unavailable on this Jetpack firmware."))
+          return
+        }
+        self.diagnosticRecords = []
+        self.diagnosticsLoaded = false
+        self.diagnosticsError = ""
+        self.diagnosticsCollector = nil
+        self.diagnosticsRequestToken += 1
+        self.diagnosticsFetching = false
+        _ = self.queue.finish()
+      }
+    }
+  }
+
+  private func sendDiagnosticRequest(_ command: String) {
+    guard diagnosticsFetching, diagnosticsAvailable, let peer, let collector = diagnosticsCollector else {
+      finishDiagnostics(error: String(localized: "Diagnostics are unavailable on this Jetpack firmware."))
+      return
+    }
+    let requestedCursor = collector.cursor
+    diagnosticsRequestToken += 1
+    let token = diagnosticsRequestToken
+    diagnosticsTimeout?.cancel()
+    diagnosticsTimeout = Task { [weak self, weak peer] in
+      do { try await Task.sleep(for: .seconds(15)) } catch { return }
+      guard let self, !Task.isCancelled, self.diagnosticsRequestToken == token else { return }
+      self.finishDiagnostics(error: String(localized: "Diagnostics timed out."))
+    }
+    peer.sendData(path: "jp-debug", data: Data(command.utf8)) { [weak self, weak peer] data, error in
+      DispatchQueue.main.async {
+        guard let self, let peer, self.peer === peer, self.diagnosticsRequestToken == token,
+              self.diagnosticsFetching else { return }
+        guard self.diagnosticsAvailable else {
+          self.finishDiagnostics(error: String(localized: "Diagnostics session ended."))
+          return
+        }
+        self.diagnosticsTimeout?.cancel()
+        self.diagnosticsTimeout = nil
+        guard error == nil, let data, data.count <= 320,
+              let text = String(data: data, encoding: .ascii) else {
+          self.finishDiagnostics(error: String(localized: "Diagnostics could not be read."))
+          return
+        }
+        do {
+          let page = try JetpackDiagnosticPage(ascii: text)
+          guard var collector = self.diagnosticsCollector else { throw JetpackDiagnosticError.staleResponse }
+          let next = try collector.accept(page, for: requestedCursor)
+          self.diagnosticsCollector = collector
+          self.diagnosticRecords = collector.records
+          if let next { self.sendDiagnosticRequest(next) }
+          else {
+            self.diagnosticsLoaded = true
+            self.diagnosticsFetching = false
+            _ = self.queue.finish()
+          }
+        } catch JetpackDiagnosticError.unsupportedFirmware {
+          self.finishDiagnostics(error: String(localized: "Diagnostics are unavailable on this Jetpack firmware."))
+        } catch {
+          self.finishDiagnostics(error: String(localized: "Jetpack returned an invalid diagnostics log."))
+        }
+      }
+    }
+  }
+
+  private func finishDiagnostics(error: String) {
+    diagnosticsTimeout?.cancel()
+    diagnosticsTimeout = nil
+    diagnosticsRequestToken += 1
+    diagnosticsFetching = false
+    diagnosticsCollector = nil
+    diagnosticsError = error
+    _ = queue.finish()
+  }
+
   func sendReplay(_ payload: ReplayPayload) {
     guard let peer, !busy, pairing?.active != true,
           (flow.step == .networks || flow.step == .success),
@@ -737,6 +881,8 @@ struct WiFiSetup: View {
   @State private var forgetCredential: LocalTrustCredential?
   @State private var scannerToken = 0
   @State private var wifiDeferred = false
+  @State private var confirmClearDiagnostics = false
+  @State private var diagnosticsShareURL: URL?
   @Environment(\.dismiss) private var dismiss
   private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -843,6 +989,7 @@ struct WiFiSetup: View {
             }
           }
           if !link.trustPending {
+          diagnosticsSection
           Section("GPX replay") {
             Button("Choose GPX file") { showGPXPicker = true }
               .disabled(link.busy || link.report.isEmpty || parseTask != nil || link.pairing?.active == true)
@@ -968,7 +1115,20 @@ struct WiFiSetup: View {
       } message: {
         Text("This removes the key from this iPhone. To revoke Jetpack's local key, hold BOOT for 5 seconds in the live idle screen until prompted. Release it, then press BOOT again to confirm.")
       }
+      .alert("Clear diagnostics?", isPresented: $confirmClearDiagnostics) {
+        Button("Cancel", role: .cancel) {}
+        Button("Clear log", role: .destructive) { link.clearDiagnostics() }
+      } message: {
+        Text("This permanently removes the saved debug log from Jetpack.")
+      }
       .onReceive(timer) { _ in link.send("status") }
+      .onChange(of: link.diagnosticsLoaded) { _, loaded in
+        if loaded {
+          prepareDiagnosticsShare(link.diagnosticsText)
+        } else {
+          removeDiagnosticsShare()
+        }
+      }
       .onChange(of: link.flow.step) { _, step in
         if step == .idle && (link.recoveringRestart || link.trust.phase == .saved) { reconnect.clear() }
         if step == .failed {
@@ -979,9 +1139,57 @@ struct WiFiSetup: View {
         }
       }
       .onDisappear {
+        removeDiagnosticsShare()
         scannerToken += 1
         scanning = false
         parseTask?.cancel(); parseTask = nil; link.close(); proof = ""; password = ""
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var diagnosticsSection: some View {
+    if link.diagnosticsAvailable {
+      Section("Diagnostics") {
+        Text("Reads the ordered, sanitized debug log over trusted Bluetooth. Wi-Fi is not used.")
+          .font(.footnote).foregroundStyle(.secondary)
+        if link.diagnosticsFetching {
+          ProgressView("Fetching diagnostics…")
+        } else {
+          Button("Fetch log") { link.fetchDiagnostics() }
+            .disabled(link.busy)
+        }
+        if link.diagnosticsLoaded {
+          Text(String.localizedStringWithFormat(
+            NSLocalizedString("%lld records", comment: "Diagnostic record count"),
+            Int64(link.diagnosticRecords.count)
+          ))
+            .font(.footnote).foregroundStyle(.secondary)
+          ForEach(link.diagnosticRecords, id: \.sequence) { record in
+            VStack(alignment: .leading, spacing: 2) {
+              Text(record.eventLabel)
+              Text(String.localizedStringWithFormat(
+                NSLocalizedString("%1$lds, detail %2$ld, free %3$ld KiB, largest %4$ld KiB", comment: "Diagnostic record values"),
+                Int64(record.seconds), Int64(record.detail), Int64(record.freeKiB), Int64(record.largestKiB)
+              ))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            }
+          }
+          Button("Copy log") {
+            UIPasteboard.general.string = link.diagnosticsText
+          }
+          if let diagnosticsShareURL {
+            ShareLink(item: diagnosticsShareURL) {
+              Label("Share text file", systemImage: "square.and.arrow.up")
+            }
+          }
+        }
+        Button("Clear log", role: .destructive) { confirmClearDiagnostics = true }
+          .disabled(link.busy || link.diagnosticsFetching)
+        if !link.diagnosticsError.isEmpty {
+          Text(link.diagnosticsError).foregroundStyle(.red)
+        }
       }
     }
   }
@@ -1032,6 +1240,24 @@ struct WiFiSetup: View {
       manual = !scanning
       if !scanning { link.search(cache: reconnect) }
     }
+  }
+
+  private func prepareDiagnosticsShare(_ text: String) {
+    removeDiagnosticsShare()
+    let url = FileManager.default.temporaryDirectory
+      .appendingPathComponent("jetpack-diagnostics-\(UUID().uuidString).txt")
+    do {
+      try Data(text.utf8).write(to: url, options: .atomic)
+      diagnosticsShareURL = url
+    } catch {
+      diagnosticsShareURL = nil
+    }
+  }
+
+  private func removeDiagnosticsShare() {
+    guard let url = diagnosticsShareURL else { return }
+    try? FileManager.default.removeItem(at: url)
+    diagnosticsShareURL = nil
   }
 }
 

@@ -5,7 +5,7 @@ void tick(const char* line="") {
   Serial.input=line; clockNow+=1000; loop();
 }
 int main() {
-  assert(sizeof simmap::map==28800 && "two indexed pixels per byte");
+  assert(simmap::mapBytes()==28800 && "two indexed pixels per byte");
   for (unsigned i=0;i<240*240;++i) simmap::paint(i,i%16);
   for (unsigned i=0;i<240*240;++i) assert(simmap::ink(i)==i%16);
   setup(); tick("sim\n");

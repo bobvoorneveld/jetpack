@@ -8,6 +8,8 @@ Jetpack encourages movement and curiosity, not competition. Walk, ride, roll or 
 
 **Local pairing (bench test).** In [the iPhone app](apps/ios/README.md), choose **Add Jetpack** and scan the QR code on the unpaired [bike computer](firmware/README.md). Compare all six digits on both screens. Press BOOT only if they match; otherwise cancel. Keep the app open while Jetpack restarts and the phone verifies the saved connection. Wi-Fi can wait. This does not link a web account or upload a Mission.
 
+**Bench diagnostics.** On the N16R8 bench board, use OPI PSRAM with the existing [flash layout](firmware/README.md). After a failed server link, keep the board powered and fetch the log in Jetpack debug on the trusted iPhone. No server connection is needed. The last 100 events are held in RAM only; restarting discards them. Review the report before sharing it privately.
+
 ## Start here
 
 Imagine recording a bike ride. You press Start, take a detour, pause for a ferry and resume on the other side. That trip is one **Mission**. Your private map, the **Universe**, gains the hexagons you touched while recording. The ferry crossing stays blank. The compass points to the closest place you have not explored, not to a prescribed destination.

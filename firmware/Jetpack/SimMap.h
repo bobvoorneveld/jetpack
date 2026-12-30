@@ -1,18 +1,93 @@
 #pragma once
 #include <cmath>
+#include <cstdio>
 #include <cstdint>
+#include <cstdlib>
 #include "Delta.h"
+
+#ifdef ARDUINO
+#include <esp_heap_caps.h>
+#endif
 
 // Synthetic fixture only: six 40 m legs. No pre-filled cells.
 namespace simmap {
 // Both map modes reuse this pixel buffer. Values select grid, visited cell,
 // unvisited cell or trail; the buffer is rebuilt, never saved as visit data.
-inline uint8_t map[240*240/2];
+constexpr unsigned mapStorageBytes=240u*240u/2u;
+enum class Placement : uint8_t { unavailable, psram, internal };
+
+class MapStorage {
+  uint8_t* data_=nullptr;
+  Placement placement_=Placement::unavailable;
+  unsigned psramTotal_=0;
+  unsigned psramFree_=0;
+public:
+#ifndef ARDUINO
+  MapStorage() { begin(); }
+#endif
+  void begin() {
+    if (data_) return;
+#ifdef ARDUINO
+    psramTotal_=heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    psramFree_=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    data_=static_cast<uint8_t*>(heap_caps_calloc(1,mapStorageBytes,
+      MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT));
+    if (data_) placement_=Placement::psram;
+    else data_=static_cast<uint8_t*>(heap_caps_calloc(1,mapStorageBytes,
+      MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT));
+#else
+    data_=static_cast<uint8_t*>(std::calloc(1,mapStorageBytes));
+#endif
+    if (data_ && placement_==Placement::unavailable) placement_=Placement::internal;
+  }
+  uint8_t* data() const { return data_; }
+  bool ready() const { return data_!=nullptr; }
+  Placement placement() const { return placement_; }
+  unsigned psramTotal() const { return psramTotal_; }
+  unsigned psramFree() const {
+#ifdef ARDUINO
+    return heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+#else
+    return psramFree_;
+#endif
+  }
+};
+
+inline MapStorage storage;
+inline uint8_t* map=storage.data(); // Storage owns the allocation for renderer compatibility.
+// Arduino registers external RAM after global constructors on some cores.
+inline void begin() { storage.begin(); map=storage.data(); }
+
+inline bool ready() { return storage.ready(); }
+inline unsigned mapBytes() { return mapStorageBytes; }
+inline unsigned internalBytesSaved() {
+  return storage.placement()==Placement::psram ? mapStorageBytes : 0;
+}
+inline Placement placement() { return storage.placement(); }
+inline unsigned psramTotal() { return storage.psramTotal(); }
+inline unsigned psramFree() { return storage.psramFree(); }
+inline const char* placementName() {
+  switch (placement()) {
+    case Placement::psram: return "psram";
+    case Placement::internal: return "internal";
+    case Placement::unavailable: return "unavailable";
+  }
+  return "unavailable";
+}
+inline void startupReport(char* output,unsigned capacity) {
+  if (!capacity) return;
+  std::snprintf(output,capacity,"PSRAM total=%u PSRAM free=%u placement=%s bytes=%u\n",
+    psramTotal(),psramFree(),placementName(),mapBytes());
+}
+
 // Both modes run on loop() and drawRGBBitmap consumes each strip synchronously.
 inline uint16_t strip[240*6];
 // Even pixels occupy the low nibble. Update one index without erasing its neighbour.
-inline uint8_t ink(unsigned i) { return (map[i/2]>>((i&1)*4))&15; }
+inline uint8_t ink(unsigned i) {
+  return ready() ? uint8_t((map[i/2]>>((i&1)*4))&15) : 0;
+}
 inline void paint(unsigned i,uint8_t value) {
+  if (!ready()) return;
   auto& pair=map[i/2];
   unsigned shift=(i&1)*4;
   pair=uint8_t((pair & ~(15u<<shift)) | ((value&15u)<<shift));
@@ -58,9 +133,10 @@ struct Scene {
 // Render once into an indexed map, then sample it into rotated RGB565 strips.
 template<class Display> void draw(Display& panel,const Scene& scene,uint16_t cyan,uint64_t trail,
                                   const uint8_t* labels,bool flying) {
+  if (!ready()) return;
   constexpr uint16_t palette[]={0x21EA,0x136D,0x0884,0x07FF};
   constexpr int pitch=44;
-  for (auto& pixel:map) pixel=0;
+  for (unsigned i=0;i<mapBytes();++i) map[i]=0;
   {
     for (int col=-4;col<=4;++col) for (int row=-5;row<=5;++row) {
       int cy=120+lroundf(pitch*(row+col*.5f+scene.fraction));
