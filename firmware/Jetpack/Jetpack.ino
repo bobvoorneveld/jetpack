@@ -8,6 +8,7 @@
 #include "GpsInput.h"
 #include "SimMap.h"
 #include "ReplayMap.h"
+#include "Diagnostics.h"
 #include <cstdio>
 #include <cstring>
 #ifdef ARDUINO
@@ -109,10 +110,28 @@ void showStatus(uint32_t now) {
   screenTFT.print(strength);
 }
 
+static void benchEvent(uint8_t id,int32_t detail) {
+#ifdef ARDUINO
+  const auto caps=MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT;
+  diagnostics::record(millis()/1000,id,detail,heap_caps_get_free_size(caps)/1024,
+                      heap_caps_get_largest_free_block(caps)/1024);
+#else
+  diagnostics::record(millis()/1000,id,detail,0,0);
+#endif
+}
+
 void setup() {
   rgbLedWrite(48, 0, 0, 0);
   Serial.begin(115200);
-  Serial.print("Jetpack v0.5.14 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  simmap::begin();
+  benchEvent(1,0);
+  benchEvent(35,simmap::psramTotal()/1024);
+  benchEvent(36,simmap::psramFree()/1024);
+  benchEvent(37,simmap::ready() ? int(simmap::placement()==simmap::Placement::psram) : -1);
+  Serial.print("Jetpack v0.5.15 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  char memoryReport[112]{};
+  simmap::startupReport(memoryReport,sizeof memoryReport);
+  Serial.print(memoryReport);
   reportFlash();
 #ifdef ARDUINO
   gpsPort.setRxBufferSize(1024); // Buffer incoming sentences during SPI transfers.
@@ -140,7 +159,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.5.14");
+  screenTFT.print("v0.5.15");
 }
 
 // Animate only the perimeter, without clearing the logo.
@@ -183,6 +202,21 @@ void loop() {
     // and playback separately without printing coordinates or raw sentences.
     lastReport = now;
     const gps::Fix fix=gpsInput.fix(now);
+    // Keep the USB heartbeat, but coalesce flapping fixes in the BLE history.
+    static bool loggedFix=false;
+    static uint32_t lastFixEvent=0;
+    static bool gpsWasFixed=false;
+    if (fix.valid!=gpsWasFixed && (!loggedFix || uint32_t(now-lastFixEvent)>=30000)) {
+      loggedFix=true;
+      lastFixEvent=now;
+      gpsWasFixed=fix.valid;
+      benchEvent(fix.valid?7:8,0);
+    }
+    static bool gpxWasActive=false;
+    if (replay::active!=gpxWasActive) {
+      gpxWasActive=replay::active;
+      benchEvent(replay::active?9:10,0);
+    }
     char report[208];
     std::snprintf(report,sizeof report,
       "GPS status=%s bytes=%lu accepted=%lu ignored=%lu errors=%lu satellites=%s view=%s peak_dBHz=%s fix=%s\n",

@@ -35,3 +35,7 @@ Build 27 also checks for a saved pairing when the 45-second enrollment deadline 
 Firmware 0.5.13 restarts about three seconds after it saves local trust. Keep the Jetpack sheet open. Build 23 ends the bootstrap connection when it receives authenticated `lt:saved`, waits five seconds, then searches again for the exact newly saved device. It retries discovery or transport failures twice. Controls stay disabled until a Security 2 session returns `lt:trusted`.
 
 Automatic reconnect never falls back to QR pairing and never removes the saved credential. Closing the sheet or starting another search cancels pending restart work. If all three attempts fail, use **Find Jetpack** to start a new attempt.
+
+## Diagnostics
+
+Debug builds show a Diagnostics section only for a saved Jetpack whose encrypted BLE session has returned `lt:trusted`. It uses the existing `jp-debug` channel and does not require Wi-Fi. Fetching starts with `log:0`, follows ordered pages of at most five typed records, freezes the initial end sequence, ignores newer events, and stops at 100 records. The app rejects non-ASCII, malformed, stale, old-firmware, and timed-out responses. It never displays raw firmware text. The sanitized records can be copied or shared as a text file. Clearing the device log requires confirmation and only succeeds on an exact `CLEARED` reply.

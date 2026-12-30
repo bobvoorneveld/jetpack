@@ -6,6 +6,7 @@
 #include <esp_wifi.h>
 #include <esp_heap_caps.h>
 #include "RadioBuffers.h"
+#include "Diagnostics.h"
 #include "PairQR.h"
 #include "BleProof.h"
 #include "BleMailbox.h"
@@ -32,7 +33,7 @@ inline bool contacted=false,active=false,attempted=false,configured=false;
 inline bool cachedLoading=false,cachedUploadSession=false,cachedUploadError=false;
 inline bool cachedActive=false,cachedCanBegin=true;
 inline bool reserved=false,lostLink=false,temporaryWifi=false;
-inline bool savedTrust=false,trustReleased=false,trustLoaded=false;
+inline bool savedTrust=false,securityEstablished=false,trustReleased=false,trustLoaded=false;
 inline bool cachedSavedTrust=false;
 inline localTrust::State cachedTrustState=localTrust::State::off;
 inline bool trustQueued=false,trustConflict=false;
@@ -42,6 +43,11 @@ inline localTrust::Recovery trustRecovery;
 inline localTrustStore::Record trustRecord{};
 inline unsigned cachedReceived=0;
 inline uint32_t started;
+inline void event(uint8_t id,int32_t detail=0) {
+  diagnostics::record(millis()/1000,id,detail,
+    heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)/1024,
+    heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)/1024);
+}
 enum class Diagnostic : uint8_t {
   modeSaved,modeProvisioning,setupError,bleConnected,bleDisconnected,securityOk,
   securityInvalid,securityMismatch,firstStatus,expired
@@ -93,16 +99,24 @@ inline void flushDiagnostic() {
   }
 }
 inline void protocommBleEvent(void*,esp_event_base_t,int32_t id,void*) {
-  if (id==PROTOCOMM_TRANSPORT_BLE_CONNECTED) queueDiagnostic(Diagnostic::bleConnected);
+  if (id==PROTOCOMM_TRANSPORT_BLE_CONNECTED) { queueDiagnostic(Diagnostic::bleConnected); event(2); }
   else if (id==PROTOCOMM_TRANSPORT_BLE_DISCONNECTED) {
     portENTER_CRITICAL(&mux);
-    lostLink=true;contacted=false;memset(pending,0,sizeof pending);trustQueued=false;
+    lostLink=true;contacted=false;securityEstablished=false;
+    memset(pending,0,sizeof pending);trustQueued=false;
     portEXIT_CRITICAL(&mux);
     queueDiagnostic(Diagnostic::bleDisconnected);
+    event(3);
   }
 }
 inline void protocommSecurityEvent(void*,esp_event_base_t,int32_t id,void*) {
-  if (id==PROTOCOMM_SECURITY_SESSION_SETUP_OK) queueDiagnostic(Diagnostic::securityOk);
+  if (id==PROTOCOMM_SECURITY_SESSION_SETUP_OK) {
+    portENTER_CRITICAL(&mux);
+    securityEstablished=savedTrust;
+    portEXIT_CRITICAL(&mux);
+    queueDiagnostic(Diagnostic::securityOk);
+    if (savedTrust) event(4);
+  }
   else if (id==PROTOCOMM_SECURITY_SESSION_INVALID_SECURITY_PARAMS) queueDiagnostic(Diagnostic::securityInvalid);
   else if (id==PROTOCOMM_SECURITY_SESSION_CREDENTIALS_MISMATCH) queueDiagnostic(Diagnostic::securityMismatch);
 }
@@ -127,6 +141,24 @@ inline esp_err_t request(uint32_t,const uint8_t* data,ssize_t n,uint8_t** out,ss
   if (!data || n<1 || n>=160 || memchr(data,0,n)) return ESP_ERR_INVALID_ARG;
   auto reply=static_cast<char*>(malloc(sizeof snapshot));
   if (!reply) return ESP_ERR_NO_MEM;
+  const bool logCommand=(n>=4 && !memcmp(data,"log:",4)) ||
+                        (n==8 && !memcmp(data,"logclear",8));
+  if (logCommand) {
+    bool allowed=false;
+    bool captured=false;
+    diagnostics::Snapshot diagnosticSnapshot{};
+    portENTER_CRITICAL(&mux);
+    allowed=diagnostics::trustedSessionEstablished(savedTrust,securityEstablished,contacted);
+    if (allowed) {
+      captured=diagnostics::capture(reinterpret_cast<const char*>(data),size_t(n),diagnosticSnapshot);
+    }
+    portEXIT_CRITICAL(&mux);
+    if (!allowed || !captured || !diagnostics::format(diagnosticSnapshot,reply,sizeof snapshot)) {
+      strcpy(reply,"ERR");
+    }
+    *out=reinterpret_cast<uint8_t*>(reply); *size=strlen(reply);
+    return ESP_OK;
+  }
   bool firstStatus=false;
   portENTER_CRITICAL(&mux);
   if (n==6 && !memcmp(data,"status",6)) {
@@ -245,7 +277,10 @@ inline bool start(char* code,char* name) {
     return false;
   }
   queueDiagnostic(configured?Diagnostic::modeSaved:Diagnostic::modeProvisioning);
-  if (configured) esp_wifi_connect();
+  if (configured) {
+    event(31);
+    if (esp_wifi_connect()!=ESP_OK) event(32);
+  }
   return true;
 }
 inline bool tick(uint32_t now) {
@@ -348,18 +383,42 @@ inline bool tick(uint32_t now) {
   } else if (!strcmp(verb,"tstop")) {
     trustFlow.cancel();trustReleased=false;result="sent";
   } else if (!strncmp(verb,"pair:",5)) {
+    event(11);
     const bool accepted=pairAvailable && !disconnected && uint32_t(now-started)<590000 &&
       pairRun::flow.start(strtoull(verb+5,nullptr,10),now);
+    event(accepted?12:13);
     result=accepted?"sent":"rejected";
-    if (accepted && !connected()) {temporaryWifi=true;esp_wifi_connect();}
+    if (accepted && !connected()) {
+      temporaryWifi=true;event(31);
+      if (esp_wifi_connect()!=ESP_OK) event(32);
+    }
   } else if (!strcmp(verb,"pstop")) {
     pairRun::flow.stop();result=pairRun::flow.state==benchFlow::State::cancelling?"sent":"rejected";
   } else if (configured && !strcmp(verb,"woff")) result=esp_wifi_disconnect()==ESP_OK?"sent":"rejected";
-  else if (configured && !strcmp(verb,"won")) result=esp_wifi_connect()==ESP_OK?"sent":"rejected";
+  else if (configured && !strcmp(verb,"won")) {
+    event(31);
+    const bool ok=esp_wifi_connect()==ESP_OK;
+    if (!ok) event(32);
+    result=ok?"sent":"rejected";
+  }
   else if (*verb) result=bench.remote(verb,strlen(verb),now)?"sent":"rejected";
   memset(verb,0,sizeof verb);
   pairRun::tick(now,connected(),digitalRead(0)==LOW);
+  static benchFlow::State pairState=benchFlow::State::idle;
+  if (pairState!=pairRun::flow.state) {
+    pairState=pairRun::flow.state;
+    if (pairState==benchFlow::State::failed) event(27);
+    else if (pairState==benchFlow::State::expired) event(28);
+    else if (pairState==benchFlow::State::proof) event(29);
+    else if (pairState==benchFlow::State::cancelled) event(30);
+  }
   const bool pairing=pairRun::busy();
+  static bool wifiWasConnected=false;
+  const bool wifiNow=connected();
+  if (wifiNow!=wifiWasConnected) {
+    wifiWasConnected=wifiNow;
+    event(wifiNow?5:6);
+  }
   const bool buttonPressed=digitalRead(0)==LOW;
   if (trustFlow.state==localTrust::State::waiting) {
     if (!buttonPressed) trustReleased=true;

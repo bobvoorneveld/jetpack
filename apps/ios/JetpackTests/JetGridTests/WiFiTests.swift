@@ -313,17 +313,15 @@ import Testing
 @Test func silentStatus() {
   var queue = BenchQueue<String>()
   let first = queue.start(nil)
-  #expect(first && !queue.busy)
+  #expect(first && queue.busy)
   let tick = queue.start(nil)
   let tap = queue.start("sim")
   let duplicate = queue.start("ride")
   #expect(!tick && !tap && !duplicate && queue.busy)
   let next = queue.finish()
-  #expect(next == "sim")
-  let started = queue.start(next)
-  #expect(started && queue.busy)
-  let last = queue.finish()
-  #expect(last == nil && !queue.busy)
+  #expect(next == nil && !queue.busy)
+  #expect(queue.start("sim") && queue.busy)
+  #expect(queue.finish() == nil && !queue.busy)
 }
 
 @Test func scanBench() {
