@@ -366,9 +366,13 @@ private struct LocalTrustKeychain {
     }
   }
 
+  var canRemember: Bool {
+    let bootstrap = !requiresSavedTrust && peer?.security == .secure2 && peer?.isSessionEstablished() == true
+    return trust.phase == .idle && flow.canRemember(report: report, authenticated: bootstrap, busy: busy)
+  }
+
   func remember() {
-    guard !busy, controlsAuthenticated, report.contains("WiFi:on"),
-          pairing?.active != true, LocalTrustStatus.parse(report) == .open,
+    guard canRemember,
           let credential = trustStore.create(),
           let command = trust.begin(credential, report: report) else { return }
     savedTrusts.append(credential)
@@ -781,7 +785,7 @@ struct WiFiSetup: View {
               case .open:
                 Text("Save this Jetpack on this iPhone for QR-free reconnection.")
                 Button("Remember Jetpack") { link.remember() }
-                  .disabled(link.busy || link.pairing?.active == true || !link.report.contains("WiFi:on"))
+                  .disabled(!link.canRemember)
               case .waiting(let code):
                 Text("Compare this code with Jetpack: \(code)")
                   .font(.title2.monospacedDigit())

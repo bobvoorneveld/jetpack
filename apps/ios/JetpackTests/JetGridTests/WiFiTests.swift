@@ -2,6 +2,30 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func rememberUsesLocalEligibilityWithoutAssociation() throws {
+  var flow = WiFiFlow()
+  let report = "GPS WiFi:off setup:0 wc:1 pc:1 ps:idle lt:open"
+  let credential = try #require(LocalTrustCredential(id: "09AF00C1", secret: String(repeating: "AB", count: 32)))
+  #expect(!flow.canRemember(report: report, authenticated: true, busy: false))
+  for step in [WiFiFlow.Step.networks, .success] {
+    _ = flow.begin(step)
+    for wifi in ["off", "on"] {
+      let status = report.replacingOccurrences(of: "WiFi:off", with: "WiFi:\(wifi)")
+      var trust = LocalTrustFlow()
+      var commands: [String] = []
+      if flow.canRemember(report: status, authenticated: true, busy: false),
+         let command = trust.begin(credential, report: status) { commands.append(command) }
+      #expect(commands == [credential.command])
+    }
+    #expect(!flow.canRemember(report: report, authenticated: false, busy: false))
+    #expect(!flow.canRemember(report: report, authenticated: true, busy: true))
+    for invalid in ["ps:idle": "ps:compare", "lt:open": "lt:saved", "wc:1": "wc:0"] {
+      let status = report.replacingOccurrences(of: invalid.key, with: invalid.value)
+      #expect(!flow.canRemember(report: status, authenticated: true, busy: false))
+    }
+  }
+}
+
 @Test func localTrustStatusRequiresOneExactSpaceSeparatedField() {
   #expect(LocalTrustStatus.parse("GPS lt:open setup:0") == .open)
   #expect(LocalTrustStatus.parse("lt:wait:000042 GPS") == .waiting("000042"))
