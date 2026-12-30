@@ -1,6 +1,6 @@
 # First Mission bench firmware
 
-Refs #13, #33, #43, #44, #46, #65 and #79. **v0.5.15 First Mission diagnostics** starts in live GPS mode. An unpaired device starts its bounded Security2 BLE session and shows its QR automatically, without a BOOT press. When started with saved credentials, the secure BLE bench advertises `wc:1` in its status and accepts `woff` (disconnect without forgetting) and `won` (reconnect). Check `WiFi:on` for an assigned IP, not just command acceptance. Disconnect does not power down the radio.
+Refs #13, #33, #43, #44, #46, #65 and #79. **v0.5.17 First Mission diagnostics** starts in live GPS mode. An unpaired device starts its bounded Security2 BLE session and shows its QR automatically, without a BOOT press. When started with saved credentials, the secure BLE bench advertises `wc:1` in its status and accepts `woff` (disconnect without forgetting) and `won` (reconnect). Check `WiFi:on` for an assigned IP, not just command acceptance. Disconnect does not power down the radio.
 
 ## Local BLE trust
 
@@ -14,7 +14,11 @@ After Security2 has authenticated an actual saved trusted session, `log:0` retur
 
 Events cover boot, BLE and Wi-Fi transitions, trusted-session authentication, GPS fix changes, GPX playback, local pairing, worker failures, and HTTPS/TLS/HTTP outcomes. Errors and status codes are numeric. The log contains no credentials, addresses, network names, coordinates, payloads, identifiers or raw error text. Bootstrap BLE sessions cannot read or clear it, and disconnect invalidates the active encrypted session.
 
-Event IDs are fixed: `1` boot, `2`/`3` BLE up/down, `4` trusted, `5`/`6` Wi-Fi up/down, `7`/`8` GPS fix/lost, `9`/`10` GPX start/stop, `11` pair received, `12` accepted, `13` rejected, `14` task start, `15` task failed, `16` worker entered, `17` prepare failed, `18` HTTPS open, `19` open error, `20` TLS error, `21` HTTP write, `22` write error, `23` HTTP status, `24` read error, `25` response accepted, `26` response rejected, `27` pairing failed, `28` pairing expired, `29` proof sent, `30` cancelled, `31` Wi-Fi connect request, `32` Wi-Fi error, `33` HTTPS connected, and `34` TLS verify flags.
+Event IDs are fixed: `1` boot, `2`/`3` BLE up/down, `4` trusted, `5`/`6` Wi-Fi up/down, `7`/`8` GPS fix/lost, `9`/`10` GPX start/stop, `11` pair received, `12` accepted, `13` rejected, `14` task start, `15` task failed, `16` worker entered, `17` prepare failed, `18` HTTPS open, `19` open error, `20` TLS error, `21` HTTP write, `22` write error, `23` HTTP status, `24` read error, `25` response transport accepted, `26` response transport rejected, `27` pairing failed, `28` pairing expired, `29` proof sent, `30` cancelled, `31` Wi-Fi connect request, `32` Wi-Fi error, `33` HTTPS connected, and `34` TLS verify flags.
+
+Only at creation, allow up to five seconds of positive clock skew. Local pairing still ends within 300 seconds of starting or at the server deadline, whichever comes first. Expired replies remain invalid. Status and signed confirmation use the exact server timestamp.
+
+For a rejected HTTP 201 pairing reply, event 27 first records the first failed check: `1` clock, `2` schema, `3` expired, `4` more than 305 seconds away, `5` code, `6` fingerprint, `7` ID, or `8` secret. If `expiresAt` parsed, a second event 27 records `1000000 + delta`, where `delta` is `expiresAt - firmware UTC` clamped to ±86400 seconds. The generic terminal event 27 has detail `0`. These details contain no absolute time or secret.
 
 Boot events `35` and `36` report PSRAM total and free KiB; `37` reports map placement (1 external, 0 internal, -1 unavailable). The other memory columns are internal 8-bit heap measurements. The one-second USB heartbeat does not enter the ring. GPS fix changes are coalesced to at most one event per 30 seconds; short changes may be omitted. This does not throttle GPS acquisition.
 

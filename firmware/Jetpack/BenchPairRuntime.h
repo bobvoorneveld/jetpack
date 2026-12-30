@@ -27,7 +27,14 @@ inline void worker(void*) {
     work==Job::cancel && client.cancel(timestamp);
   if (!ready) event(17);
   const int code=ready?benchTLS::post(client.path(),client.body(),client.secret(),timestamp,response,sizeof response):-1;
-  success=code>=0 && client.receive(code,response,timestamp+uint32_t(millis()-launched)/1000);
+  int32_t failureDetail=0, expiryDelta=0;
+  bool expiryParsed=false;
+  success=code>=0 && client.receive(code,response,timestamp+uint32_t(millis()-launched)/1000,
+                                    &failureDetail,&expiryDelta,&expiryParsed);
+  if (!success && failureDetail) {
+    event(27,failureDetail);
+    if (expiryParsed) event(27,1000000+expiryDelta);
+  }
   sodium_memzero(response,sizeof response);
   finished.store(true,std::memory_order_release);
   vTaskDelete(nullptr);
