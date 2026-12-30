@@ -2,6 +2,21 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func statusLinkLossBeforeDisconnectRecoversOnlyOnce() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  var trust = LocalTrustFlow()
+  _ = trust.begin(key, report: "GPS lt:open")
+  trust.acceptReply("QUEUED")
+  trust.resume(report: "GPS lt:wait:123456")
+  let error = NSError(domain: "CBErrorDomain", code: 7)
+  let category = BenchDiagnosticErrorCategory.sdk(.transport, underlying: error)
+  #expect(trust.recoveryKey(stage: .firstStatusReply, category: .attributeFailure) == nil)
+  #expect(trust.recoveryKey(stage: .sdkConnection, category: category) == nil)
+  #expect(trust.recoveryKey(stage: .firstStatusReply, category: category) == key)
+  trust.disconnect()
+  #expect(trust.recoveryKey(stage: .disconnect, category: .transport) == nil)
+}
+
 @Test func discoveryRejectsCachedAliasesAndKeepsDistinctBroadcasts() {
   let first = "PROV_JP0001", second = "PROV_JP0002", trusted = "PROV_JPT1234ABCD"
   let scan: [(String, String?)] = [("PROV_JPFFFF", nil), (first, first), (second, second), (trusted, trusted)]

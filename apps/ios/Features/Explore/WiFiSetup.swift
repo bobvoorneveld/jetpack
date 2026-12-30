@@ -130,7 +130,7 @@ private struct LocalTrustKeychain {
       retryRestart(restartToken)
       return
     }
-    if category == .transport, stage == .disconnect || stage == .firstStatusReply,
+    if trust.recoveryKey(stage: stage, category: category) != nil,
        recoverInterruptedEnrollment() { return }
     let alreadyFailed = flow.diagnosticFailureStage != nil
     flow.fail(stage, category: category, underlying: underlying)
