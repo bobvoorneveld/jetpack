@@ -29,6 +29,7 @@ PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/003_tempora
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/004_passkeys.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/005_pairing.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/006_device_challenges.sql
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/007_missions.sql
 # Switch PGUSER and PGPASSWORD to the application credentials.
 swift run -j 2 JetpackAPI
 ```
@@ -120,9 +121,21 @@ After building, `JETPACK_P3_ONLY=1 python3 -B infra/smoke.py` runs the disposabl
 
 Only an enrolled device can upload a Mission for its own device ID. Both users and devices may sync their owner's discoveries. Historic tracks, deletion and account management require user sessions. These checks do not replace route-specific credential, CSRF or origin checks.
 
-No Mission or discovery storage or sync endpoints exist yet. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
+No discovery storage or sync endpoints exist yet. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
 
 Ordinary smoke runs a filtered Swift integration test against its disposable TLS database with the application grants, two synthetic owners, multiple devices, revocation and expiry during a write. To run only this fixture use `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` from the test environment above. Standalone `swift test -j 2` exercises the policy and skips the database fixture.
+
+## Original Missions (#20)
+
+Apply 007 once after 006 and add only these Mission grants:
+
+```sql
+GRANT SELECT, INSERT ON public.missions TO jetpack_api;
+```
+
+`PostgresClient.saveMission` validates a complete [JPMF 1.0 file](../../docs/mission/README.md) and inserts the exact `bytea` and metadata in one scoped transaction. The supplied device ID only constrains authorization. The locked session supplies both stored identities. A collision within that owner inserts nothing, even for a sibling device. `history` loads one original by UUID and decodes it again for a matching user session only. Never log bound values or raw database diagnostics. No HTTP routes, partial uploads, retry protocol or discovery calculation are included.
+
+`swift test -j 2 --filter mission` exercises synthetic binary fixtures. Ordinary smoke and `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` also check fresh and populated migrations, byte-for-byte reload through a new client, collisions, access isolation and rollback when the session expires after insertion. Use the disposable environment above, never a deployed database.
 
 ## Full-chain browser verification
 

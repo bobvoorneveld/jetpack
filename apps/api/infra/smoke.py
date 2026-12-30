@@ -54,11 +54,36 @@ def check(cluster):
         else:
             sql(migration.read_text())
     tables = sql("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1")
-    assert tables.splitlines() == ['device_challenges', 'devices', 'email_credentials', 'pairing', 'pairing_attempts', 'passkeys', 'sessions', 'users'], repr(tables)
-    print('PASS identity migration', flush=True)
+    assert tables.splitlines() == ['device_challenges', 'devices', 'email_credentials', 'missions', 'pairing', 'pairing_attempts', 'passkeys', 'sessions', 'users'], repr(tables)
+    print('PASS identity and Mission migrations on empty database', flush=True)
+
+    # Independently upgrade a populated 006 database inside the disposable cluster.
+    sql('CREATE DATABASE upgrade')
+    def upgrade(statement):
+        return sql('\\connect upgrade\n' + statement)
+
+    migrations = ROOT / 'infra/migrations'
+    for path in sorted(migrations.glob('00[1-6]_*.sql')):
+        upgrade(path.read_text())
+    existing = uuid.uuid4()
+    upgrade(f"""INSERT INTO users VALUES ('{existing}');
+        INSERT INTO email_credentials(user_id,email,password_hash)
+            VALUES ('{existing}', 'upgrade@example.invalid', '$argon2id$v=19$synthetic');
+        INSERT INTO passkeys VALUES ('synthetic','{existing}','key',42);
+        INSERT INTO devices(user_id) VALUES ('{existing}');
+        INSERT INTO sessions SELECT sha256('upgrade'),user_id,id,now(),NULL FROM devices;""")
+    snapshot = """SELECT row_to_json(u),row_to_json(e),row_to_json(p),row_to_json(d),row_to_json(s)
+        FROM users u JOIN email_credentials e ON e.user_id=u.id JOIN passkeys p ON p.user_id=u.id
+        JOIN devices d ON d.user_id=u.id JOIN sessions s ON s.device_id=d.id"""
+    before = upgrade(snapshot)
+    upgrade((migrations / '007_missions.sql').read_text())
+    assert before and upgrade(snapshot) == before
+    assert upgrade('SELECT count(*) FROM public.missions') == '0'
+    print('PASS Mission upgrade preserves accounts, credentials, devices and sessions', flush=True)
     api_secret = secrets.token_hex(24)
     sql(f"""CREATE ROLE jetpack_api LOGIN PASSWORD '{api_secret}';
 GRANT USAGE ON SCHEMA public TO jetpack_api;
+GRANT SELECT, INSERT ON public.missions TO jetpack_api;
 GRANT SELECT, INSERT, DELETE ON public.device_challenges TO jetpack_api;
 GRANT SELECT, INSERT, UPDATE (state, code, secret_digest, account, approval, nonce, comparison, accepted, failures)
     ON public.pairing TO jetpack_api;
@@ -223,12 +248,27 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
         if not any(os.environ.get(key) == '1' for key in ('JETPACK_P3_ONLY', 'JETPACK_P4_ONLY')):
             alice, bob = uuid.uuid4(), uuid.uuid4()
             sql(f"INSERT INTO users VALUES ('{alice}'), ('{bob}')")
+            # nextval survives rollback, proving the insert ran before access expired.
+            sql("""CREATE SEQUENCE mission_attempt;
+                GRANT USAGE ON SEQUENCE mission_attempt TO jetpack_api;
+                CREATE FUNCTION delay_mission() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN
+                    PERFORM nextval('mission_attempt');
+                    PERFORM pg_sleep(1.1);
+                    RETURN NEW;
+                END $$;
+                CREATE TRIGGER delay_mission AFTER INSERT ON missions FOR EACH ROW
+                    WHEN (NEW.mission_id = '13345678-1234-4234-8234-123456789abc')
+                    EXECUTE FUNCTION delay_mission();""")
             result = sp.run(['swift', 'test', '-j', '2', '--filter', 'syncDatabaseAccess'],
                             cwd=ROOT, timeout=120, text=True, stdout=sp.PIPE,
                             env=os.environ | env | {'JETPACK_SYNC_ALICE': str(alice), 'JETPACK_SYNC_BOB': str(bob)})
             print(result.stdout, flush=True)
             result.check_returncode()
             assert 'Completed scoped sync transaction fixture' in result.stdout, 'Swift integration test did not run'
+            assert sql('SELECT is_called FROM mission_attempt') == 't'
+            assert sql('SELECT count(*) FROM missions') == '2'
+            print('PASS Mission durable reload, isolation and actual insert rollback', flush=True)
             sql(f"DELETE FROM users WHERE id IN ('{alice}', '{bob}')")
             if os.environ.get('JETPACK_SYNC_ONLY') == '1':
                 return
