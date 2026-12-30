@@ -35,10 +35,12 @@ enum P4 {
 }
 
 enum PairingAction: Sendable {
-    case cancel, revoke, inventory, invalidDevice, status, create, lookup, approve, confirm, pair
+    case token, challenge, cancel, revoke, inventory, invalidDevice, status, create, lookup, approve, confirm, pair
 
     var keys: Set<String> {
         switch self {
+        case .token: ["nonce", "signature"]
+        case .challenge: ["fingerprint"]
         case .create: ["publicKey", "name", "model"]
         case .lookup: ["code"]
         case .approve: ["id", "fingerprint"]
@@ -99,7 +101,10 @@ func registerPairing(on router: Router<BasicRequestContext>, database: PostgresC
         let alone = fields[.cookie] == nil && fields[.init("X-Jetpack-Account")!] == nil
             && fields[.init("X-Jetpack-CSRF")!] == nil
         let input = await action.parse(request)
-        if action == .invalidDevice {
+        if action == .challenge || action == .token {
+            guard alone, device == nil, site.isEmpty, origin.isEmpty else { return P4.unauthorized }
+            user = nil
+        } else if action == .invalidDevice {
             guard fields[.authorization] == nil, fields[.cookie] == nil, origin.isEmpty,
                   fields[.init("X-Jetpack-Account")!] == nil, fields[.init("X-Jetpack-CSRF")!] == nil,
                   input != nil else { return P4.invalid }
@@ -129,7 +134,7 @@ func registerPairing(on router: Router<BasicRequestContext>, database: PostgresC
                             guard try await tx.authorized(account, hash) else { return P4.unauthorized }
                         } else if device != nil {
                             guard alone, [.status, .cancel, .confirm].contains(action) else { return try await tx.invalidDevice() }
-                        } else if action != .create || !alone { return P4.unauthorized }
+                        } else if ![.create, .challenge, .token].contains(action) || !alone { return P4.unauthorized }
                         guard let input else { return P4.invalid }
                         let response: Response
                         if action == .revoke, let account = user?.0 {
@@ -170,6 +175,8 @@ func registerPairing(on router: Router<BasicRequestContext>, database: PostgresC
             return P4.json(["error": "outcome_unknown"], .gatewayTimeout)
         } catch { return P4.failure }
     }
+    router.post("v1/devices/token") { request, context in await handle(.token, request, context: context) }
+    router.post("v1/devices/challenge") { request, context in await handle(.challenge, request, context: context) }
     router.delete("v1/devices/:id") { request, context in await handle(.revoke, request, context: context) }
     router.get("v1/devices") { request, context in await handle(.inventory, request, context: context) }
     router.post("internal/pairing/invalid") { request, context in await handle(.invalidDevice, request, context: context) }

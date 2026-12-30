@@ -7,13 +7,13 @@ import PostgresNIO
 private struct StorageFailure: Error {}
 private struct LostTransition: Error {}
 
-private func binary(_ string: String?, _ size: Int) -> Data? {
+func binary(_ string: String?, _ size: Int) -> Data? {
     guard let string, let data = Data(base64Encoded: string), data.count == size,
           data.base64EncodedString() == string else { return nil }
     return data
 }
 
-private func randomBytes(_ size: SymmetricKeySize) -> Data {
+func randomBytes(_ size: SymmetricKeySize) -> Data {
     SymmetricKey(size: size).withUnsafeBytes { Data($0) }
 }
 
@@ -62,6 +62,8 @@ extension PairingTransaction {
     func perform(_ action: PairingAction, _ input: [String: String], account: UUID?, device: String?,
                  origin: String) async throws -> Response {
         guard sodium_init() >= 0 else { throw StorageFailure() }
+        if action == .token { return try await exchange(input, origin) }
+        if action == .challenge { return try await challenge(input, origin) }
         if action == .inventory, let account { return try await inventory(account) }
         try await rows("""
             UPDATE public.pairing SET state='expired', code=NULL, secret_digest=NULL, approval=NULL,

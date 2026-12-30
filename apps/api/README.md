@@ -28,6 +28,7 @@ PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/002_email_c
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/003_temporary_credentials.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/004_passkeys.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/005_pairing.sql
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/006_device_challenges.sql
 # Switch PGUSER and PGPASSWORD to the application credentials.
 swift run -j 2 JetpackAPI
 ```
@@ -84,7 +85,7 @@ GRANT SELECT, INSERT (user_id, public_key, name, model), UPDATE (revoked_at) ON 
 See the [P4 protocol](../../docs/pairing/README.md) for POST routes, payloads, signing bytes and errors. Set the email auth configuration above. **Only expose via a trusted same-origin TLS gateway** that overwrites `X-Real-IP` with one IPv4 or IPv6 address, rejects ambiguous credentials and never logs headers, bodies, query strings or request paths. Keep the backend loopback-only. Do not log bound SQL parameters. The gateway must never publish `POST /internal/pairing/invalid`: internally send only the source IP and an empty body when rejecting nonempty Authorization before proxying. It uses the same durable invalid-device budget as an incorrect pairing secret; do not intercept and count backend 401s again.
 
 - Browser: use the user session cookie, `X-Jetpack-CSRF: 1` and `X-Jetpack-Account` equal to the UUID returned by `/v1/me`. The UUID only constrains a live locked session; it is not a credential. Require exact configured Origin on mutations. Same-origin GET may omit Origin. Fetch metadata, if present, must say `same-origin`.
-- Device: do not send cookies, account or CSRF. Creation is anonymous; use `Authorization: Pairing <deviceSecret>` only for device status, confirmation and cancellation. Supply JSON up to 4096 bytes; labels must be nonblank, at most 128 UTF-8 bytes and free of control/format characters. Use libsodium Ed25519 detached signing. No endpoint issues sync access.
+- Device: do not send cookies, account or CSRF. Creation is anonymous; use `Authorization: Pairing <deviceSecret>` only for device status, confirmation and cancellation. Supply JSON up to 4096 bytes; labels must be nonblank, at most 128 UTF-8 bytes and free of control/format characters. Use libsodium Ed25519 detached signing. No pairing endpoint issues sync access.
 - `GET /v1/devices` returns `{"devices":[{"deviceId":"…","fingerprint":"…","name":"…","model":"…"}]}` for active enrollments only. Pre-005 rows without verified keys remain stored but are not P4 enrollments. `DELETE /v1/devices/{deviceId}` returns 204, revokes linked sessions and closes outstanding invitations in one transaction. Re-pairing requires a new invitation.
 
 For this small service a transaction advisory lock serializes P4 operations across API processes, including rolling budget checks. Keep PostgreSQL's default READ COMMITTED isolation. Closed records retain terminal status but not secret digests or challenge proofs. Expiry cleanup runs on pairing traffic; budget keys are hashed and stale attempts are removed on budget checks. Plan retention for terminal rows before production. Additional services writing these tables must coordinate locking and check revocation.
@@ -94,6 +95,24 @@ The invalid-device limit counts failures, not all device traffic. Gateway reject
 The four-second admission timer covers pool acquisition and BEGIN only. After admission, PostgreSQL bounds individual statements to two seconds; there is no independent application timer racing COMMIT. A known storage failure or explicit database rejection returns 503. A lost COMMIT acknowledgement returns 504 `{"error":"outcome_unknown"}`. Reconcile enrollment or unlink through authenticated inventory after 504 or a lost response; never assume rollback or blindly retry. Authorization and invitation deadlines are checked at the transition under lock, not when a receipt reaches the caller.
 
 `JETPACK_P4_ONLY=1 python3 -B infra/smoke.py` runs the focused disposable fixture after building; ordinary smoke includes it. Tests use synthetic software keys, not a physical button, browser or deployed gateway.
+
+## Device access (P3, #29)
+
+Apply 006 after 005 and add these grants to the P4 application role:
+
+```sql
+GRANT SELECT, INSERT, DELETE ON public.device_challenges TO jetpack_api;
+GRANT INSERT (device_id) ON public.sessions TO jetpack_api;
+```
+
+Use the same trusted TLS gateway, overwritten single `X-Real-IP`, enabled auth configuration and exact `JETPACK_AUTH_ORIGIN` as P4. Both POSTs are anonymous at the gateway. Send only the listed fields as JSON strings (4096-byte maximum); no Authorization, Cookie, Origin, Sec-Fetch-Site, X-Jetpack-Account or X-Jetpack-CSRF, even empty. Never log bodies, signatures or tokens. Binary fields use canonical padded standard Base64. Times are integer Unix seconds.
+
+1. POST `/v1/devices/challenge` with `{"fingerprint":"…"}` (SHA-256 of the enrolled 32-byte Ed25519 public key). HTTP 200 returns `{nonce, audience, expiresAt}`. The random 32-byte nonce is valid for up to 60 seconds. Check the audience against the device's trusted HTTPS origin and use the local key fingerprint. Sign the concatenation of ASCII `jetpack:p3:device-access:v1`, one zero byte, ASCII audience without trailing slash, one zero byte, raw fingerprint, raw nonce and unsigned 64-bit big-endian `expiresAt`. Use single-part Ed25519 detached signing, never the P4 acceptance context.
+2. POST `/v1/devices/token` with `{"nonce":"…","signature":"…"}` (64-byte signature). HTTP 200 returns `{token, expiresAt}` without a cookie. The opaque token is 32 random bytes in **unpadded** standard Base64. Store it privately; only SHA-256 of the exact token text is persisted. The device session lasts up to 15 minutes. It cannot authorize `/v1/me` or user operations. There is no map or sync endpoint here. Unlink revokes device sessions; any future consumer must check session expiration, revocation and active owner/device binding on every request.
+
+A well-formed, admitted proof spends its matching nonce even on signature failure. PostgreSQL pins the enrollment, owner, fingerprint, audience and deadline. Verification uses libsodium under the shared P4 transaction lock and a device row lock; the deadline is checked again after the session write. Expired challenges are removed on challenge traffic. Request a fresh challenge after denial or an uncertain result. Invalid input/source returns 400; mixed principals, unknown or revoked enrollment, invalid, expired or replayed proofs return 401. This exposes enrollment status to someone who knows a fingerprint, not account details. Each route admits ten well-formed requests per source per rolling minute; challenge issuance also limits each fingerprint to ten. Excess returns 429 with `Retry-After`. P4 storage and uncertain-commit errors apply.
+
+After building, `JETPACK_P3_ONLY=1 python3 -B infra/smoke.py` runs the disposable P4 enrollment through P3 exchange and unlink, including simultaneous replay, wrong proofs, expiry during a delayed insert, scope and rate limits. Ordinary smoke includes these tests. This is local HTTP with synthetic keys and TLS PostgreSQL, not gateway or hardware verification.
 
 ## Full-chain browser verification
 

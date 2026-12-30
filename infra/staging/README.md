@@ -1,6 +1,6 @@
 # Jetpack staging gateway proposal — not deployed
 
-Refs #50 and #28. Pairing proposal base: `97d0998`. Original PR #57 context base: `0a3da443cece014dece0c506660d387b1870f8b2`.
+Refs #50, #28 and #29. Pairing proposal base: `97d0998`. Original PR #57 context base: `0a3da443cece014dece0c506660d387b1870f8b2`.
 This directory changes no application code. It is an independently reviewable
 HTTP-context nginx include and a synthetic, actual-nginx routing/security harness.
 No deployment, service restart, shared nginx validation, database access, secret
@@ -19,7 +19,7 @@ Do not add another active copy of the old server blocks or zone declarations.
 The template deliberately supports only the present single-file web build:
 `/`, `/index.html`, `/universe.json`, `/v1/me`, password login/logout/change-password,
 the four passkey registration/login options/verify routes, and the explicit
-pairing and inventory routes below. Unknown paths,
+pairing, device authentication and inventory routes below. Unknown paths,
 including public `/health`, remain 404. Passkey and password actions require POST;
 identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
 
@@ -61,7 +61,7 @@ TCP/TLS sockets. Inactivity timeouts are not absolute wall-clock deadlines;
 slow trickle traffic and shared-host capacity still require operational review.
 No real-IP trust changes or public firewall changes are proposed.
 
-## Pairing and device inventory proposal
+## Pairing, device authentication and inventory proposal
 
 Follow [P4](../../docs/pairing/README.md) with a 4 KiB body limit and the
 existing general HTTPS limits. Only literal paths without query strings are
@@ -75,6 +75,7 @@ the shared invalid-device budget returns 429 with `Retry-After`.
 | POST `/pairings/lookup`, `/pairings/approve`, `/devices/pair` | User |
 | POST `/pairings/status`, `/pairings/cancel` | User or device, never both |
 | POST `/pairings/confirm` | Device |
+| POST `/devices/challenge`, `/devices/token` | Anonymous at the gateway; no Origin |
 | GET `/devices`, DELETE `/devices/{uuid}` | User |
 
 - User: require Cookie, `X-Jetpack-CSRF: 1` and `X-Jetpack-Account`, including
@@ -83,6 +84,16 @@ the shared invalid-device budget returns 429 with `Retry-After`.
 - Device: forward only `Authorization: Pairing <secret>` on device-capable
   routes. No cookies, CSRF or account header there for device requests; anonymous
   creation takes none of these headers or Authorization.
+- Device authentication (#29): reject nonempty Origin, Cookie, Authorization,
+  `X-Jetpack-CSRF` or `X-Jetpack-Account`. Forward the JSON body unchanged;
+  the separate API must validate the challenge and proof before issuing a token.
+  As with P4, nginx header variables cannot reliably distinguish absent from
+  empty fields or detect all duplicates. These two routes preserve empty
+  Authorization fields for rejection by the API instead of using the P4 map.
+  After building the API, use its smoke virtual environment with nginx and
+  Docker (cached postgres:16) on Linux. Run `python3 -B infra/staging/device_chain.py`
+  from the repository root to verify both empty-header denials, a valid
+  exchange and a rejected replay through local HTTPS with a synthetic binding.
 - Overwrite both X-Real-IP and X-Forwarded-For with `$remote_addr`. This assumes
   a direct peer or separately verified real-IP trust policy. Do not trust other
   forwarding headers for throttling. No shared real-IP settings changed.
@@ -136,7 +147,7 @@ From the worktree root:
 python3 -B infra/staging/test_gateway.py --mode baseline Gateway.test_01_passkey_routes
 # Expected RED: four 404 != 200 failures, not an infrastructure setup error.
 python3 -B infra/staging/test_gateway.py
-# Expected GREEN: 15 tests including pairing and inventory.
+# Expected GREEN: 16 tests including pairing, device authentication and inventory.
 git diff --check
 ```
 

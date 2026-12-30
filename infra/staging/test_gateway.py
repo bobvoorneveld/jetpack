@@ -248,6 +248,36 @@ class Gateway(unittest.TestCase):
     user_only = ('/v1/pairings/lookup', '/v1/pairings/approve', '/v1/devices/pair')
     confirm = '/v1/pairings/confirm'
     create = '/v1/pairings'
+    device_auth = (inventory + '/challenge', inventory + '/token')
+
+    def test_05_device_auth(self):
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        payload = b'{"proof":"synthetic-private"}'
+        for path in self.device_auth:
+            with self.subTest(path=path):
+                self.backend.capture.clear()
+                status, response, body = self.request('POST', path, payload, {
+                    'Content-Type': 'application/json', 'X-Real-IP': '192.0.2.1', 'X-Forwarded-For': '192.0.2.2'})
+                self.assertEqual(status, 200)
+                self.assertEqual(response.get('Cache-Control'), 'no-store')
+                self.assertEqual(json.loads(body)['real'], ['127.0.0.1'])
+                self.assertEqual(json.loads(body)['forwarded'], ['127.0.0.1'])
+                [(method, target, headers, received)] = self.backend.capture
+                self.assertEqual((method, target, dict(headers)['Content-Type'], received),
+                                 ('POST', path, 'application/json', payload))
+                self.assertEqual(self.request('POST', path, 'x' * 4097)[0], 413)
+                # The API must be able to distinguish an empty field from absence.
+                self.backend.capture.clear()
+                self.request('POST', path, payload, {'Authorization': ''})
+                [(_, _, forwarded, _)] = self.backend.capture
+                self.assertEqual([v for k, v in forwarded if k.lower() == 'authorization'], [''])
+            for key, value in self.user.items():
+                with self.subTest(path=path, header=key):
+                    self.assertEqual(self.request('POST', path, headers={key: value})[0], 401)
+            for target in (path + '?', path + '?q=1', path + '/', path + '/extra', path.upper(),
+                           path.replace('/devices/', '/devices//'), path.replace('/devices/', '/%64evices/')):
+                self.assertEqual(self.request('POST', target)[0], 404, target)
 
     def test_05_pairing(self):
         routes = [('POST', self.create, {}), ('GET', self.inventory, self.user),
@@ -274,7 +304,7 @@ class Gateway(unittest.TestCase):
             self.assertRegex(line, r'^\d{3} \d+ \d+\.\d+$')
 
     def test_05_pairing_principal_boundary(self):
-        for path in (self.create, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
+        for path in (self.create, *self.device_auth, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
             method = 'GET' if path == self.inventory else 'DELETE' if path == self.unlink else 'POST'
             invalid = [{**self.user, 'X-Jetpack-CSRF': '0'},
                        {**self.user, **self.device}, {**self.user, 'Authorization': 'Bearer synthetic'},
@@ -282,9 +312,9 @@ class Gateway(unittest.TestCase):
                        {**self.device, 'Cookie': self.user['Cookie']},
                        {**self.device, 'X-Jetpack-Account': self.user['X-Jetpack-Account']},
                        {**self.device, 'X-Jetpack-CSRF': '1'}]
-            if path != self.create:
+            if path not in (self.create, *self.device_auth):
                 invalid.append({})
-            if path in (self.create, self.confirm):
+            if path in (self.create, *self.device_auth, self.confirm):
                 invalid.append(self.user)
             if path not in (self.confirm, *self.shared):
                 invalid.append(self.device)
@@ -316,7 +346,7 @@ class Gateway(unittest.TestCase):
                    'X-Forwarded-For': '192.0.2.2', 'X-Extra': 'synthetic-private', 'Content-Type': 'application/json'}
         expected = ('POST', INVALID, [('Connection', 'close'), ('Host', f'127.0.0.1:{self.backend.server_port}'),
                                       ('X-Real-IP', '127.0.0.1')], b'')
-        for path in (self.create, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
+        for path in (self.create, *self.device_auth, self.confirm, *self.shared, *self.user_only, self.inventory, self.unlink):
             method = 'GET' if path == self.inventory else 'DELETE' if path == self.unlink else 'POST'
             with self.subTest(path=path):
                 self.backend.capture.clear()
