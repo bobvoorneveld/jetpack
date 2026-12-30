@@ -18,6 +18,8 @@ Bluetooth access, Wi-Fi association and account enrollment are separate. A succe
 
 ## Local trust restart
 
+Both discovery paths require a matching local name in the Bluetooth advertisement. A cached name alone no longer creates a row. If iOS supplies no local name, repeat the scan. Verify that distinct advertised Jetpacks remain visible; the SDK indexes by name and cannot distinguish identical names.
+
 Build 25 also checks the newly queued key if a status request times out or the Bluetooth transport drops while waiting for confirmation. This is not a successful pairing until the exact saved Jetpack authenticates again. The app does not resend enrollment or bypass BOOT. Test on hardware with Wi-Fi disconnected, compare both codes locally, confirm with BOOT and wait for verified trust without a manual search.
 
 Saved Jetpacks is also available while disconnected, after a failed connection and in the device list. Forgetting a key requires confirmation and only affects this iPhone. Wait for automatic restart recovery to finish before managing keys.

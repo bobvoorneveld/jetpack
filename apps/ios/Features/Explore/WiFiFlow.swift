@@ -408,6 +408,9 @@ struct WiFiFlow {
   }
   private(set) var diagnosticTimeoutOperation: String?
   private var generation = 0
+  static func acceptsDiscovery(_ name: String, advertised: String?) -> Bool {
+    advertised == name && (device(name) || trustedDevice(name))
+  }
   static func device(_ name: String) -> Bool {
     name.hasPrefix("PROV_JP") && name.count == 11 && name.suffix(4).allSatisfy { "0123456789ABCDEF".contains($0) }
   }

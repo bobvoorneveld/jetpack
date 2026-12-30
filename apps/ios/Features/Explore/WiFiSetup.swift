@@ -2,6 +2,7 @@
 import SwiftUI
 import Combine
 import ESPProvision
+import CoreBluetooth
 import VisionKit
 import AVFoundation
 import UniformTypeIdentifiers
@@ -205,6 +206,13 @@ private struct LocalTrustKeychain {
     return token
   }
 
+  private func advertisedDevices(_ list: [ESPDevice]?) -> [ESPDevice] {
+    // The SDK may also return a cached peripheral name as a separate entry.
+    (list ?? []).filter {
+      WiFiFlow.acceptsDiscovery($0.name, advertised: $0.advertisementData?[CBAdvertisementDataLocalNameKey] as? String)
+    }
+  }
+
   func search() {
     cancelRestart()
     if trust.phase == .saved { trust = LocalTrustFlow() }
@@ -215,7 +223,7 @@ private struct LocalTrustKeychain {
     manager.searchESPDevices(devicePrefix: "PROV_JP", transport: .ble, security: .secure2) { [weak self] list, error in
       DispatchQueue.main.async {
         guard let self, self.flow.receive(token, .devices) else { return }
-        self.devices = (list ?? []).filter { WiFiFlow.device($0.name) || WiFiFlow.trustedDevice($0.name) }
+        self.devices = self.advertisedDevices(list)
         if error != nil || self.devices.isEmpty {
           self.fail(.discovery, error == nil ? .unavailable : .transport)
           return
@@ -427,7 +435,7 @@ private struct LocalTrustKeychain {
     ) { [weak self] list, error in
       DispatchQueue.main.async {
         guard let self, self.restartToken == token, self.flow.receive(scan, .devices) else { return }
-        let found = (list ?? []).filter { $0.name == self.restart.credential?.deviceName }
+        let found = self.advertisedDevices(list).filter { $0.name == self.restart.credential?.deviceName }
         guard error == nil,
               let credential = self.restart.select(from: found.map(\.name), token: token),
               let device = found.first else {

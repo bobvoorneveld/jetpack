@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func discoveryRejectsCachedAliasesAndKeepsDistinctBroadcasts() {
+  let first = "PROV_JP0001", second = "PROV_JP0002", trusted = "PROV_JPT1234ABCD"
+  let scan: [(String, String?)] = [("PROV_JPFFFF", nil), (first, first), (second, second), (trusted, trusted)]
+  #expect(scan.filter { WiFiFlow.acceptsDiscovery($0.0, advertised: $0.1) }.map { $0.0 } == [first, second, trusted])
+  #expect(!WiFiFlow.acceptsDiscovery(trusted, advertised: nil))
+  #expect(!WiFiFlow.acceptsDiscovery(trusted, advertised: first))
+  #expect(!WiFiFlow.acceptsDiscovery("other", advertised: "other"))
+}
+
 @Test func interruptedEnrollmentOnlyRecoversThePendingKey() throws {
   let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "A", count: 64)))
   var trust = LocalTrustFlow()
