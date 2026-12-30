@@ -9,6 +9,7 @@ func makeApplication(
     lookup: UserBearerLookup? = nil
 ) -> some ApplicationProtocol {
     let router = Router()
+    registerMissionUploads(on: router, database: database)
     registerPairing(on: router, database: database, auth: lookup == nil ? nil : auth)
     registerEmailAuth(on: router, auth: lookup == nil ? nil : auth)
     registerPasskeys(on: router, database: database, auth: lookup == nil ? nil : auth)

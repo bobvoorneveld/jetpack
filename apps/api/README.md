@@ -30,6 +30,7 @@ PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/004_passkey
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/005_pairing.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/006_device_challenges.sql
 PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/007_missions.sql
+PGSSLMODE=verify-full psql -X -v ON_ERROR_STOP=1 -f infra/migrations/008_mission_chunks.sql
 # Switch PGUSER and PGPASSWORD to the application credentials.
 swift run -j 2 JetpackAPI
 ```
@@ -109,7 +110,7 @@ GRANT INSERT (device_id) ON public.sessions TO jetpack_api;
 Use the same trusted TLS gateway, overwritten single `X-Real-IP`, enabled auth configuration and exact `JETPACK_AUTH_ORIGIN` as P4. Both POSTs are anonymous at the gateway. Send only the listed fields as JSON strings (4096-byte maximum); no Authorization, Cookie, Origin, Sec-Fetch-Site, X-Jetpack-Account or X-Jetpack-CSRF, even empty. Never log bodies, signatures or tokens. Binary fields use canonical padded standard Base64. Times are integer Unix seconds.
 
 1. POST `/v1/devices/challenge` with `{"fingerprint":"…"}` (SHA-256 of the enrolled 32-byte Ed25519 public key). HTTP 200 returns `{nonce, audience, expiresAt}`. The random 32-byte nonce is valid for up to 60 seconds. Check the audience against the device's trusted HTTPS origin and use the local key fingerprint. Sign the concatenation of ASCII `jetpack:p3:device-access:v1`, one zero byte, ASCII audience without trailing slash, one zero byte, raw fingerprint, raw nonce and unsigned 64-bit big-endian `expiresAt`. Use single-part Ed25519 detached signing, never the P4 acceptance context.
-2. POST `/v1/devices/token` with `{"nonce":"…","signature":"…"}` (64-byte signature). HTTP 200 returns `{token, expiresAt}` without a cookie. The opaque token is 32 random bytes in **unpadded** standard Base64. Store it privately; only SHA-256 of the exact token text is persisted. The device session lasts up to 15 minutes. It cannot authorize `/v1/me` or user operations. There is no map or sync endpoint here. Unlink revokes device sessions; any future consumer must check session expiration, revocation and active owner/device binding on every request.
+2. POST `/v1/devices/token` with `{"nonce":"…","signature":"…"}` (64-byte signature). HTTP 200 returns `{token, expiresAt}` without a cookie. The opaque token is 32 random bytes in **unpadded** standard Base64. Store it privately; only SHA-256 of the exact token text is persisted. The device session lasts up to 15 minutes. It cannot authorize `/v1/me` or user operations. Mission uploads use this bearer; map sync is separate. Unlink revokes device sessions; each consumer must check session expiration, revocation and active owner/device binding on every request.
 
 A well-formed, admitted proof spends its matching nonce even on signature failure. PostgreSQL pins the enrollment, owner, fingerprint, audience and deadline. Verification uses libsodium under the shared P4 transaction lock and a device row lock; the deadline is checked again after the session write. Expired challenges are removed on challenge traffic. Request a fresh challenge after denial or an uncertain result. Invalid input/source returns 400; mixed principals, unknown or revoked enrollment, invalid, expired or replayed proofs return 401. This exposes enrollment status to someone who knows a fingerprint, not account details. Each route admits ten well-formed requests per source per rolling minute; challenge issuance also limits each fingerprint to ten. Excess returns 429 with `Retry-After`. P4 storage and uncertain-commit errors apply.
 
@@ -121,9 +122,9 @@ After building, `JETPACK_P3_ONLY=1 python3 -B infra/smoke.py` runs the disposabl
 
 Only an enrolled device can upload a Mission for its own device ID. Both users and devices may sync their owner's discoveries. Historic tracks, deletion and account management require user sessions. These checks do not replace route-specific credential, CSRF or origin checks.
 
-No discovery storage or sync endpoints exist yet. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
+Discovery storage and map sync remain separate work. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
 
-Ordinary smoke runs a filtered Swift integration test against its disposable TLS database with the application grants, two synthetic owners, multiple devices, revocation and expiry during a write. To run only this fixture use `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` from the test environment above. Standalone `swift test -j 2` exercises the policy and skips the database fixture.
+Ordinary smoke runs a filtered Swift integration test against its disposable TLS database with the application grants, two synthetic owners, multiple devices, revocation and expiry during a write. To run this fixture and the Mission upload checks use `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` from the test environment above. Standalone `swift test -j 2` exercises the policy and skips the database fixture.
 
 ## Original Missions (#20)
 
@@ -133,9 +134,23 @@ Apply 007 once after 006 and add only these Mission grants:
 GRANT SELECT, INSERT ON public.missions TO jetpack_api;
 ```
 
-`PostgresClient.saveMission` validates a complete [JPMF 1.0 file](../../docs/mission/README.md) and inserts the exact `bytea` and metadata in one scoped transaction. The supplied device ID only constrains authorization. The locked session supplies both stored identities. A collision within that owner inserts nothing, even for a sibling device. `history` loads one original by UUID and decodes it again for a matching user session only. Never log bound values or raw database diagnostics. No HTTP routes, partial uploads, retry protocol or discovery calculation are included.
+`PostgresClient.saveMission` validates a complete [JPMF 1.0 file](../../docs/mission/README.md) and inserts the exact `bytea` and metadata in one scoped transaction. The supplied device ID only constrains authorization. The locked session supplies both stored identities. A collision within that owner inserts nothing, even for a sibling device. `history` loads one original by UUID and decodes it again for a matching user session only. Never log bound values or raw database diagnostics. The upload routes below share this insert; no discovery calculation runs here.
 
 `swift test -j 2 --filter mission` exercises synthetic binary fixtures. Ordinary smoke and `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` also check fresh and populated migrations, byte-for-byte reload through a new client, collisions, access isolation and rollback when the session expires after insertion. Use the disposable environment above, never a deployed database.
+
+## Incremental Mission upload (#21)
+
+Apply [008](infra/migrations/008_mission_chunks.sql) once after 007 and grant the application role:
+
+```sql
+GRANT SELECT, INSERT, DELETE ON public.mission_chunks TO jetpack_api;
+```
+
+See the [wire contract and retry rules](../../docs/mission/README.md#incremental-upload-21) for `POST /v1/missions/append` and `POST /v1/missions/finalize`. Both authenticate before collecting a bounded body, then acquire fresh #30 authorization for the same owner and device. A transaction-scoped PostgreSQL advisory lock serializes changes per enrollment, including the first chunk and the open-file limit. Finalization runs inside the same transaction as the original insert, partial cleanup and access recheck. The API returns success only after commit. Unlink denies further access but does not erase originals or partials. Hard device deletion cascades to both. Resolve abandoned or invalid partials under a separate retention policy before production; no automatic cleanup is implemented.
+
+After building, run `JETPACK_UPLOAD_ONLY=1 python3 -B infra/smoke.py` in the test environment above. Ordinary smoke includes this real loopback HTTP and disposable TLS PostgreSQL fixture with synthetic enrolled sessions. It checks interruption, concurrent retries, limits, authorization before body collection, owner/device isolation, invalid recordings, exact paused originals, expiry rollback during cleanup and lost final receipts. P3 exchange is tested separately.
+
+Still required: gateway HTTPS routing with matching limits, timeouts, admission/rate controls and no logging of credentials, headers, bodies or SQL parameters; firmware durable recording, stable chunk checkpoints, Wi-Fi retries and receipt verification. The independent authenticated Bluetooth upload action must send pending real recordings only, never GPX replay, and must not trigger map download. The API cannot infer recording provenance from JPMF bytes. Hardware, deployment and end-to-end transfer are not verified here.
 
 ## Full-chain browser verification
 

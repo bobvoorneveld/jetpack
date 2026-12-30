@@ -13,19 +13,9 @@ extension PostgresClient {
     /// A positive result is not an upload acknowledgement protocol.
     func saveMission(_ data: Data, token: String?, device: UUID, logger: Logger) async throws -> Bool? {
         let mission = try Mission(data)
-        guard let stop = mission.events.last else { throw MissionError.invalid }
         return try await withSyncAccess(token: token, expectedOwner: nil, operation: .uploadMission(device: device),
                                         logger: logger) { scope, connection in
-            guard let source = scope.device else { throw MissionError.invalid }
-            let rows = try await connection.query("""
-                INSERT INTO public.missions(user_id, mission_id, device_id, format_major, format_minor,
-                                            start_utc_ms, duration_ms, fix_count, original)
-                VALUES (\(scope.owner), \(mission.header.id), \(source), 1, 0,
-                        \(mission.header.startUTC), \(Int64(stop.elapsed)), \(Int32(mission.fixes.count)), \(data))
-                ON CONFLICT (user_id, mission_id) DO NOTHING
-                RETURNING mission_id
-                """, logger: logger).collect()
-            return rows.count == 1
+            try await scope.insertMission(mission, data, on: connection, logger: logger)
         }
     }
 
@@ -43,5 +33,22 @@ extension PostgresClient {
             return StoredMission(device: device, original: data, mission: mission)
         }
         return result ?? nil
+    }
+}
+
+extension SyncScope {
+    func insertMission(_ mission: Mission, _ data: Data, on connection: PostgresConnection,
+                       logger: Logger) async throws -> Bool {
+        guard let stop = mission.events.last else { throw MissionError.invalid }
+        guard let source = device else { throw MissionError.invalid }
+        let rows = try await connection.query("""
+            INSERT INTO public.missions(user_id, mission_id, device_id, format_major, format_minor,
+                                        start_utc_ms, duration_ms, fix_count, original)
+            VALUES (\(owner), \(mission.header.id), \(source), 1, 0,
+                    \(mission.header.startUTC), \(Int64(stop.elapsed)), \(Int32(mission.fixes.count)), \(data))
+            ON CONFLICT (user_id, mission_id) DO NOTHING
+            RETURNING mission_id
+            """, logger: logger).collect()
+        return rows.count == 1
     }
 }
