@@ -6,6 +6,8 @@ Jetpack encourages movement and curiosity, not competition. Walk, ride, roll or 
 
 **Prototype, not a public release.** The source is open; your map is private. The iPhone app and the round bike computer are being tested. The web dashboard uses sample trips. Connecting the bike computer to Wi-Fi does not yet link it to an account or sync rides.
 
+**Local pairing (bench test).** In [the iPhone app](apps/ios/README.md), choose **Add Jetpack** and scan the QR code on the unpaired [bike computer](firmware/README.md). Compare all six digits on both screens. Press BOOT only if they match; otherwise cancel. Keep the app open while Jetpack restarts and the phone verifies the saved connection. Wi-Fi can wait. This does not link a web account or upload a Mission.
+
 ## Start here
 
 Imagine recording a bike ride. You press Start, take a detour, pause for a ferry and resume on the other side. That trip is one **Mission**. Your private map, the **Universe**, gains the hexagons you touched while recording. The ferry crossing stays blank. The compass points to the closest place you have not explored, not to a prescribed destination.

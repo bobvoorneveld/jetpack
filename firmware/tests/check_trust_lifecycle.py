@@ -6,6 +6,18 @@ import tempfile
 root = Path(__file__).resolve().parents[1] / 'Jetpack'
 source = (root / 'DebugBLE.h').read_text()
 sketch = (root / 'Jetpack.ino').read_text()
+assert 'if (!savedTrust && digitalRead(0))' not in source
+assert '(!released && !savedTrust)' not in source
+assert 'const bool available=configured &&' not in source
+assert 'const bool available=!replay::active && !replay::loading' in source
+assert 'const bool pairAvailable=configured && available' in source
+assert 'pairAvailable && !disconnected' in source
+assert 'const bool trustEligible=available && !pairRun::busy() && !savedTrust' in source
+assert 'setup:%d,wc:%d' not in source
+assert 'setup:%d wc:%d' in source
+assert 'trustFlow.credentials.secret' in source
+status_build = source.split('snprintf(text', 1)[1].split('portENTER_CRITICAL', 1)[0]
+assert 'secret' not in status_build.lower()
 assert 'inline localTrust::Restart trustRestart;' in source
 assert 'trustRestart.arm(' in source
 assert 'bool restartPending()' in source

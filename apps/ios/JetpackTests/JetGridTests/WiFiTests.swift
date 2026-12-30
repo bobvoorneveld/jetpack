@@ -2,6 +2,24 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func discardOnlyConfirmedUnstoredEnrollment() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  for result in ["open", "error", "saved"] {
+    var trust = LocalTrustFlow()
+    _ = trust.begin(key, report: "GPS lt:open")
+    trust.acceptReply("QUEUED")
+    trust.resume(report: "GPS lt:wait:123456")
+    if result != "error" { _ = trust.cancel() }
+    #expect(trust.credential == key)
+    trust.resume(report: "GPS lt:\(result)")
+    #expect(trust.credential == (result == "saved" ? key : nil))
+  }
+  var existing = LocalTrustFlow(credential: key)
+  existing.resume(report: "GPS lt:error")
+  #expect(existing.credential == key)
+  #expect(WiFiFlow.pairing("GPS setup:1 wc:0 pc:1 ps:idle lt:trusted") == nil)
+}
+
 @Test func statusLinkLossBeforeDisconnectRecoversOnlyOnce() throws {
   let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
   var trust = LocalTrustFlow()
@@ -303,6 +321,51 @@ import Testing
   for bad in [qr + "X", "JP:09AF:ABCDEFGH2340", "JP:09AF:", "https://example.org"] {
     #expect(WiFiFlow.scan(bad, name) == nil)
   }
+}
+
+@Test func qrTargetUsesTheExactFreshlyAdvertisedIdentity() {
+  let target = WiFiFlow.qrTarget("JP:09AF:QWERTYUI")
+  #expect(target?.name == "PROV_JP09AF")
+  #expect(target?.proof == "QWERTYUI")
+  #expect(WiFiFlow.qrMatch(target, advertised: "PROV_JP09AF") == "QWERTYUI")
+  #expect(WiFiFlow.qrMatch(target, advertised: "PROV_JP09AE") == nil)
+  #expect(WiFiFlow.qrMatch(target, advertised: nil) == nil)
+}
+
+@Test func automaticLocalEnrollmentIsOnlyForAnExplicitNewAdd() {
+  for report in [
+    "GPS setup:0 wc:1 lt:open",
+    "GPS setup:1 wc:0 lt:open"
+  ] {
+    #expect(WiFiFlow.canAutomaticallyEnroll(report: report, source: .qr, authenticated: true, attempted: false))
+    #expect(WiFiFlow.canAutomaticallyEnroll(report: report, source: .manual, authenticated: true, attempted: false))
+  }
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .reconnect, authenticated: true, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .qr, authenticated: false, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:saved", source: .qr, authenticated: true, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .qr, authenticated: true, attempted: true))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:1 wc:1 lt:open", source: .qr, authenticated: true, attempted: false))
+}
+
+@Test func automaticLocalEnrollmentIsConsumedOnceAfterTheStatusQueueReleases() {
+  var enrollment = BenchAutoEnrollment()
+  var queue = BenchQueue<() -> Void>()
+  _ = queue.start({})
+  #expect(queue.busy)
+  #expect(enrollment.eligible(report: "setup:1 wc:0 lt:open", source: .qr, authenticated: true))
+  _ = queue.finish()
+  let first = enrollment.consume()
+  let second = enrollment.consume()
+  #expect(first)
+  #expect(second == false)
+}
+
+@Test func verifiedReconnectMarksLocalTrustTrustedBeforeProvisioning() throws {
+  let credential = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "C", count: 64)))
+  var trust = LocalTrustFlow(credential: credential)
+  #expect(!trust.isTrusted)
+  #expect(trust.resume(report: "GPS setup:1 wc:0 lt:trusted") == .trusted)
+  #expect(trust.isTrusted)
 }
 
 @Test func newQrAndManualBenchContractNormalizeBeforeSdk() {

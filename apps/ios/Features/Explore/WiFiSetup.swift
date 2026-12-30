@@ -86,13 +86,16 @@ private struct LocalTrustKeychain {
   @Published private var queue = BenchQueue<() -> Void>()
   var busy: Bool { queue.busy }
   private var peer: ESPDevice?
-  private weak var attempt: BenchReconnect?
+  private var attempt: BenchReconnect?
   private let manager = ESPProvisionManager.shared
   private var replayTransfer: ReplayTransfer?
   private var replayRequestInFlight = false
   private var replayFailureMessage: String?
   private var statusLogged = false
   private var requiresSavedTrust = false
+  private var explicitSource: BenchPairingSource?
+  private var automaticEnrollment = BenchAutoEnrollment()
+  private var qrTarget: WiFiFlow.QRTarget?
   private var rejectedTrustIDs: Set<String> = []
   private var trustTimeout: Task<Void, Never>?
   private var restartTask: Task<Void, Never>?
@@ -107,6 +110,12 @@ private struct LocalTrustKeychain {
   }
 
   var controlsAuthenticated: Bool { !requiresSavedTrust || trust.isTrusted }
+  var trustPending: Bool {
+    switch trust.phase {
+    case .sending, .polling, .waiting, .saved: return true
+    default: return false
+    }
+  }
 
   private func log(_ event: BenchDiagnosticLog) {
     diagnosticLogger.debug("\(event.rawValue, privacy: .public)")
@@ -174,6 +183,9 @@ private struct LocalTrustKeychain {
     replayLoaded = false
     replayRequestInFlight = false; replayFailureMessage = nil
     requiresSavedTrust = false
+    explicitSource = nil
+    qrTarget = nil
+    automaticEnrollment = BenchAutoEnrollment()
   }
 
   func close(failed: Bool = false, preserveRestart: Bool = false) {
@@ -213,8 +225,10 @@ private struct LocalTrustKeychain {
     }
   }
 
-  func search() {
+  func search(qrTarget: WiFiFlow.QRTarget? = nil, cache: BenchReconnect? = nil) {
     cancelRestart()
+    self.qrTarget = qrTarget
+    explicitSource = nil
     if trust.phase == .saved { trust = LocalTrustFlow() }
     manager.enableLogs(false)
     flow.mark(.discovery)
@@ -223,9 +237,19 @@ private struct LocalTrustKeychain {
     manager.searchESPDevices(devicePrefix: "PROV_JP", transport: .ble, security: .secure2) { [weak self] list, error in
       DispatchQueue.main.async {
         guard let self, self.flow.receive(token, .devices) else { return }
-        self.devices = self.advertisedDevices(list)
+        let advertised = self.advertisedDevices(list)
+        self.devices = advertised.filter { device in
+          guard let target = self.qrTarget else { return true }
+          return WiFiFlow.qrMatch(target, advertised: device.name) != nil
+        }
         if error != nil || self.devices.isEmpty {
           self.fail(.discovery, error == nil ? .unavailable : .transport)
+          return
+        }
+        if let target = self.qrTarget, self.devices.count == 1, let device = self.devices.first,
+           let proof = WiFiFlow.qrMatch(target, advertised: device.name) {
+          self.qrTarget = nil
+          self.connect(device, proof: proof, source: .qr, cache: cache ?? self.attempt ?? BenchReconnect())
           return
         }
         let matches = self.devices.compactMap { device in
@@ -249,6 +273,8 @@ private struct LocalTrustKeychain {
       cache.begin(device.name, proof)
     }
     attempt = cache
+    explicitSource = source == .reconnect ? nil : source
+    automaticEnrollment = BenchAutoEnrollment()
     flow.markSource(source)
     flow.mark(.sdkConnection)
     if source != .reconnect { log(source == .qr ? .qrRead : .manualEntered) }
@@ -340,13 +366,28 @@ private struct LocalTrustKeychain {
         }
         let pairAction = verb.hasPrefix("pair:") || verb == "pstop"
         if pairAction { self.pairRejected = text != "QUEUED" }
+        var shouldAutomaticallyEnroll = false
         if verb == "status" {
           self.statusReady = text.contains("setup:1")
           self.report = text
+          let previous = self.trust.credential
           let trustStatus = self.trust.resume(report: text)
-          if trustStatus == .saved && !self.requiresSavedTrust {
-            guard let credential = self.trust.credential else { return }
-            self.scheduleRestart(for: credential)
+          if !self.requiresSavedTrust, let previous, self.trust.credential == nil {
+            self.trustTimeout?.cancel()
+            if self.trustStore.remove(previous) {
+              self.savedTrusts.removeAll { $0 == previous }
+            } else {
+              self.rejectedTrustIDs.insert(previous.id)
+              self.trustMessage = String(localized: "Jetpack rejected local trust. The new key could not be removed from this iPhone.")
+            }
+          }
+          let authenticatedBootstrap = !self.requiresSavedTrust &&
+            self.peer?.security == .secure2 && self.peer?.isSessionEstablished() == true
+          shouldAutomaticallyEnroll = !self.statusLogged && trustStatus == .open && self.automaticEnrollment.eligible(
+            report: text, source: self.explicitSource, authenticated: authenticatedBootstrap)
+          let savedCredential = trustStatus == .saved && !self.requiresSavedTrust ? self.trust.credential : nil
+          if let savedCredential {
+            self.scheduleRestart(for: savedCredential)
             // End bootstrap before firmware's expected automatic restart.
             self.close(preserveRestart: true)
             return
@@ -384,7 +425,11 @@ private struct LocalTrustKeychain {
           }
         }
         let next = self.queue.finish()
+        let startAutomaticEnrollment = shouldAutomaticallyEnroll && self.automaticEnrollment.consume()
         next?()
+        if startAutomaticEnrollment, next == nil {
+          self.remember()
+        }
         if pairAction && next == nil { self.send("status") }
       }
     }
@@ -650,7 +695,7 @@ private struct LocalTrustKeychain {
 
   func provision(_ ssid: String, _ password: String) {
     guard let peer, !busy, flow.step == .networks, peer.isSessionEstablished(),
-          statusReady, WiFiFlow.valid(ssid, password) else { return }
+          requiresSavedTrust, trust.isTrusted, statusReady, WiFiFlow.valid(ssid, password) else { return }
     guard queue.start({ [weak self] in self?.provision(ssid, password) }) else { return }
     let token = begin(.sending, seconds: 60, operation: "provision")
     peer.provision(ssid: ssid, passPhrase: password) { [weak self] state in
@@ -687,6 +732,8 @@ struct WiFiSetup: View {
   @State private var showGPXPicker = false
   @State private var parseTask: Task<Void, Never>?
   @State private var forgetCredential: LocalTrustCredential?
+  @State private var scannerToken = 0
+  @State private var wifiDeferred = false
   @Environment(\.dismiss) private var dismiss
   private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -719,19 +766,16 @@ struct WiFiSetup: View {
           if link.recoveringRestart || (link.trust.phase == .saved && link.flow.step == .idle) {
             EmptyView()
           } else {
-            Text("Press BOOT after startup. Match the name on the display.")
+            Text("Scan the QR code or enter the full display code to connect.")
           }
-          Button("Find Jetpack") { link.search() }
+          Button("Add Jetpack") { openScanner() }
+          Button("Find Jetpack") { link.search(cache: reconnect) }
+          Button("Enter display code manually") { manual = true; link.search(cache: reconnect) }
         case .devices:
-          Button("Scan QR code") {
-            Task {
-              let allowed = await AVCaptureDevice.requestAccess(for: .video)
-              guard link.flow.step == .devices else { return }
-              scanning = allowed && DataScannerViewController.isSupported && DataScannerViewController.isAvailable
-              manual = !scanning
-            }
-          }
-          if manual { Text("Enter the display code manually.") }
+          Button("Add Jetpack") { openScanner() }
+          if !manual { Button("Enter display code manually") { manual = true } }
+          if manual {
+          Text("Enter the display code manually.")
           SecureField("Display code", text: $proof).textInputAutocapitalization(.characters)
           ForEach(link.devices.indices, id: \.self) { i in
             let device = link.devices[i]
@@ -760,8 +804,42 @@ struct WiFiSetup: View {
               }
             }
           }
+          }
         case .networks, .success:
+          if link.flow.step == .success && link.statusReady {
+            Text("Wi-Fi saved. Restart Jetpack before linking a web account.")
+          }
           Text(verbatim: link.report).font(.system(.footnote, design: .monospaced))
+          if let status = LocalTrustStatus.parse(link.report) {
+            Section("Local trust") {
+              switch status {
+              case .open:
+                if link.trust.phase == .cancelled || link.trust.phase == .failed {
+                  Button("Disconnect") { dismiss() }
+                } else {
+                  Text("Preparing local trust on this iPhone…")
+                }
+              case .waiting(let code):
+                Text("Compare this code with Jetpack: \(code)")
+                  .font(.title2.monospacedDigit())
+                Text("Press BOOT on Jetpack only if both six-digit codes match.")
+                Button("Cancel remembering", role: .cancel) { link.cancelTrust() }
+              case .saved:
+                Text("Jetpack is restarting. Reconnecting automatically…")
+              case .trusted:
+                Text("Local trust verified.")
+              case .error:
+                Text("Jetpack rejected local trust.").foregroundStyle(.red)
+              case .off:
+                Text("Local trust is unavailable in this mode.")
+              }
+              if !link.trustMessage.isEmpty { Text(link.trustMessage).foregroundStyle(.red) }
+              if wifiDeferred, link.report.contains("setup:1"), link.trust.isTrusted {
+                Button("Set up Wi-Fi") { wifiDeferred = false }
+              }
+            }
+          }
+          if !link.trustPending {
           Section("GPX replay") {
             Button("Choose GPX file") { showGPXPicker = true }
               .disabled(link.busy || link.report.isEmpty || parseTask != nil || link.pairing?.active == true)
@@ -811,30 +889,6 @@ struct WiFiSetup: View {
             }.disabled(link.busy || parseTask != nil || link.replaying || !link.controlsAuthenticated)
           }
           if link.report.contains("WiFi:on") { Text("Wi-Fi connected") }
-          if let status = LocalTrustStatus.parse(link.report) {
-            Section("Local trust") {
-              switch status {
-              case .open:
-                Text("Save this Jetpack on this iPhone for QR-free reconnection.")
-                Button("Remember Jetpack") { link.remember() }
-                  .disabled(!link.canRemember)
-              case .waiting(let code):
-                Text("Compare this code with Jetpack: \(code)")
-                  .font(.title2.monospacedDigit())
-                Text("Press BOOT on Jetpack only if both six-digit codes match.")
-                Button("Cancel remembering", role: .cancel) { link.cancelTrust() }
-              case .saved:
-                Text("Jetpack is restarting. Reconnecting automatically…")
-              case .trusted:
-                Text("Local trust verified.")
-              case .error:
-                Text("Jetpack rejected local trust.").foregroundStyle(.red)
-              case .off:
-                Text("Local trust is unavailable in this mode.")
-              }
-              if !link.trustMessage.isEmpty { Text(link.trustMessage).foregroundStyle(.red) }
-            }
-          }
           if link.report.contains("setup:0 wc:1") {
             Section("Wi-Fi · 2.4 GHz") {
               if link.report.contains("WiFi:on") {
@@ -843,13 +897,20 @@ struct WiFiSetup: View {
                 Button("Reconnect Wi-Fi") { link.send("won") }
               }
             }.disabled(link.busy || parseTask != nil || link.pairing?.active == true || !link.controlsAuthenticated)
-          } else if link.flow.step == .networks && link.report.contains("setup:1") {
+          } else if link.flow.step == .networks && link.report.contains("setup:1") && !wifiDeferred {
             Section("Wi-Fi · 2.4 GHz") {
-              TextField("Network name", text: $ssid).textInputAutocapitalization(.never).autocorrectionDisabled()
-              SecureField("Wi-Fi password", text: $password)
-              Button("Set up Wi-Fi") { link.provision(ssid, password); password = "" }
-                .disabled(link.busy || parseTask != nil || !WiFiFlow.valid(ssid, password))
+              if link.trust.isTrusted {
+                TextField("Network name", text: $ssid).textInputAutocapitalization(.never).autocorrectionDisabled()
+                SecureField("Wi-Fi password", text: $password)
+                Button("Set up Wi-Fi") { link.provision(ssid, password); password = "" }
+                  .disabled(link.busy || parseTask != nil || !WiFiFlow.valid(ssid, password))
+                Button("Maybe later") { wifiDeferred = true }
+              } else {
+                Text("Wi-Fi setup is optional. You can set it up later after local trust is verified.")
+                  .font(.footnote).foregroundStyle(.secondary)
+              }
             }
+          }
           }
         default: ProgressView()
         }
@@ -868,25 +929,26 @@ struct WiFiSetup: View {
         importGPX($0)
       }
       .sheet(isPresented: $scanning) {
+        let token = scannerToken
         PairScanner { text in
-          guard scanning else { return }
-          let matches = link.devices.filter { WiFiFlow.scan(text, $0.name) != nil }
-          guard matches.count == 1, let device = matches.first,
-                let code = WiFiFlow.scan(text, device.name) else {
+          guard scanning, token == scannerToken else { return }
+          guard let target = WiFiFlow.qrTarget(text) else {
             link.flow.mark(.qr)
             link.flow.markSource(.qr)
             scanning = false
             manual = true
+            link.search(cache: reconnect)
             return
           }
           scanning = false
           proof = ""
-          link.connect(device, proof: code, source: .qr, cache: reconnect)
+          link.search(qrTarget: target, cache: reconnect)
         }.presentationDetents([.medium]).presentationDragIndicator(.visible)
       }
       .toolbar { Button("Disconnect") { dismiss() } }
       .task {
-        if link.flow.step == .idle { link.search() }
+        guard link.flow.step == .idle, !link.savedTrusts.isEmpty else { return }
+        link.search(cache: reconnect)
       }
       .alert("Forget this Jetpack on iPhone?", isPresented: Binding(
         get: { forgetCredential != nil },
@@ -906,9 +968,18 @@ struct WiFiSetup: View {
       .onReceive(timer) { _ in link.send("status") }
       .onChange(of: link.flow.step) { _, step in
         if step == .idle && (link.recoveringRestart || link.trust.phase == .saved) { reconnect.clear() }
-        if step == .failed { parseTask?.cancel(); parseTask = nil }
+        if step == .failed {
+          parseTask?.cancel(); parseTask = nil
+          proof = ""
+          scannerToken += 1
+          scanning = false
+        }
       }
-      .onDisappear { parseTask?.cancel(); parseTask = nil; link.close(); proof = ""; password = "" }
+      .onDisappear {
+        scannerToken += 1
+        scanning = false
+        parseTask?.cancel(); parseTask = nil; link.close(); proof = ""; password = ""
+      }
     }
   }
 
@@ -944,6 +1015,19 @@ struct WiFiSetup: View {
           link.replayError = String(localized: "Could not load that GPX file.")
         }
       }
+    }
+  }
+
+  private func openScanner() {
+    scannerToken += 1
+    let token = scannerToken
+    Task {
+      let allowed = await AVCaptureDevice.requestAccess(for: .video)
+      guard token == scannerToken,
+            [.idle, .failed, .devices].contains(link.flow.step) else { return }
+      scanning = allowed && DataScannerViewController.isSupported && DataScannerViewController.isAvailable
+      manual = !scanning
+      if !scanning { link.search(cache: reconnect) }
     }
   }
 }

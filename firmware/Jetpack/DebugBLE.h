@@ -1,6 +1,7 @@
 #pragma once
 // We call IDF directly, bypassing WiFiProv's startup hook. Tell Arduino 4.x
-// before setup() to retain controller memory for the later BOOT button press.
+// before setup() to retain controller memory for the authenticated session and
+// its physical confirmation button press.
 #include <esp32-hal-alloc-ble-mem.h>
 #include <esp_wifi.h>
 #include <esp_heap_caps.h>
@@ -248,7 +249,7 @@ inline bool start(char* code,char* name) {
   return true;
 }
 inline bool tick(uint32_t now) {
-  static bool released=false,waiting=false;
+  static bool waiting=false;
   static const char* result="-";
   flushDiagnostic();
   if (!trustLoaded) {
@@ -257,9 +258,7 @@ inline bool tick(uint32_t now) {
     trustLoaded=true;
   }
   if (!attempted) {
-    if (savedTrust && !replay::active && !replay::loading && bench.mode==MissionBench::live) released=true;
-    if (!savedTrust && digitalRead(0)) { released=true; return false; }
-    if ((!released && !savedTrust) || replay::active || replay::loading || bench.mode!=MissionBench::live) return false;
+    if (replay::active || replay::loading || bench.mode!=MissionBench::live) return false;
     attempted=true;
     char proof[bleProofLength+1]{},name[18]{},display[bleProofDisplayLength+1]{};
     if (!start(proof,name)) {Serial.print("BLE START FAILED\n"); return false;}
@@ -332,8 +331,9 @@ inline bool tick(uint32_t now) {
   if(linked) reportMemory("linked");
   if (disconnected) trustFlow.disconnect();
   if (conflict) trustFlow.fail(now);
-  const bool available=configured && !replay::active && !replay::loading &&
+  const bool available=!replay::active && !replay::loading &&
     bench.mode==MissionBench::live;
+  const bool pairAvailable=configured && available;
   const bool trustEligible=available && !pairRun::busy() && !savedTrust;
   if (disconnected || !available) pairRun::flow.stop();
   if (!strncmp(verb,"trust:",6)) {
@@ -348,7 +348,7 @@ inline bool tick(uint32_t now) {
   } else if (!strcmp(verb,"tstop")) {
     trustFlow.cancel();trustReleased=false;result="sent";
   } else if (!strncmp(verb,"pair:",5)) {
-    const bool accepted=available && !disconnected && uint32_t(now-started)<590000 &&
+    const bool accepted=pairAvailable && !disconnected && uint32_t(now-started)<590000 &&
       pairRun::flow.start(strtoull(verb+5,nullptr,10),now);
     result=accepted?"sent":"rejected";
     if (accepted && !connected()) {temporaryWifi=true;esp_wifi_connect();}
@@ -421,7 +421,7 @@ inline bool tick(uint32_t now) {
   else if (trustEligible) strcpy(trust,"lt:open");
   snprintf(text,sizeof text,"%s%s | WiFi:%s setup:%d wc:%d pc:%d ps:%s %s\n%s used:%s view:%s peak:%s\nheap:%u cmd:%s\n%s",
     replay::active?"RIDE ":"",replay::active?replay::status():bench.mode==MissionBench::live?"GPS":bench.status(),
-    connected()?"on":"off",!configured,configured,pairing || (available && uint32_t(now-started)<590000),
+    connected()?"on":"off",!configured,configured,pairing || (pairAvailable && uint32_t(now-started)<590000),
     pairRun::flow.label(),trust,gpsInput.status(now),gpsInput.used(now),gpsInput.sky.view,
     gpsInput.sky.peak,unsigned(ESP.getFreeHeap()),result,replay::active?replay::latestPerf:"");
   portENTER_CRITICAL(&mux);

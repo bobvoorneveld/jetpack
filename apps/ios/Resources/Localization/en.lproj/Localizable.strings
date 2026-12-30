@@ -72,6 +72,8 @@
 "Local trust" = "Local trust";
 "Save this Jetpack on this iPhone for QR-free reconnection." = "Save this Jetpack on this iPhone for QR-free reconnection.";
 "Remember Jetpack" = "Remember Jetpack";
+"Preparing local trust on this iPhone…" = "Preparing local trust on this iPhone…";
+"Wi-Fi setup is optional. You can set it up later after local trust is verified." = "Wi-Fi setup is optional. You can set it up later after local trust is verified.";
 "Compare this code with Jetpack: %@" = "Compare this code with Jetpack: %@";
 "Press BOOT on Jetpack only if both six-digit codes match." = "Press BOOT on Jetpack only if both six-digit codes match.";
 "Cancel remembering" = "Cancel remembering";
@@ -79,6 +81,11 @@
 "Jetpack is restarting. Reconnecting automatically…" = "Jetpack is restarting. Reconnecting automatically…";
 "Jetpack restarted and reconnected securely." = "Jetpack restarted and reconnected securely.";
 "Automatic reconnection stopped. Find Jetpack to try again." = "Automatic reconnection stopped. Find Jetpack to try again.";
+"Add Jetpack" = "Add Jetpack";
+"Enter display code manually" = "Enter display code manually";
+"Wi-Fi saved. Restart Jetpack before linking a web account." = "Wi-Fi saved. Restart Jetpack before linking a web account.";
+"Maybe later" = "Maybe later";
+"Set up Wi-Fi" = "Set up Wi-Fi";
 "Local trust verified." = "Local trust verified.";
 "Jetpack rejected local trust." = "Jetpack rejected local trust.";
 "Jetpack rejected local trust. The new key could not be removed from this iPhone." = "Jetpack rejected local trust. The new key could not be removed from this iPhone.";
