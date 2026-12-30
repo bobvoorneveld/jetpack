@@ -362,6 +362,14 @@ struct WiFiFlow {
   private(set) var step = Step.idle
   func screen(replaying: Bool) -> Step { step == .sending && replaying ? .networks : step }
 
+  func canManageSavedTrusts(restarting: Bool) -> Bool {
+    guard !restarting else { return false }
+    switch step {
+    case .idle, .failed, .devices, .networks, .success: return true
+    case .searching, .connecting, .sending: return false
+    }
+  }
+
   func canRemember(report: String, authenticated: Bool, busy: Bool) -> Bool {
     let fields = report.prefix { !$0.isNewline }.split(separator: " ")
     return (step == .networks || step == .success) && !busy && authenticated &&

@@ -18,6 +18,8 @@ Bluetooth access, Wi-Fi association and account enrollment are separate. A succe
 
 ## Local trust restart
 
+Saved Jetpacks is also available while disconnected, after a failed connection and in the device list. Forgetting a key requires confirmation and only affects this iPhone. Wait for automatic restart recovery to finish before managing keys.
+
 In Debug build 24, Remember Jetpack works over authenticated bootstrap Bluetooth even with `WiFi:off`. Firmware 0.5.13 still needs a configured network (`setup:0 wc:1`) and must offer `lt:open`. Compare all six digits locally and press BOOT only on a match. This does not link a server account.
 
 Firmware 0.5.13 restarts about three seconds after it saves local trust. Keep the Jetpack sheet open. Build 23 ends the bootstrap connection when it receives authenticated `lt:saved`, waits five seconds, then searches again for the exact newly saved device. It retries discovery or transport failures twice. Controls stay disabled until a Security 2 session returns `lt:trusted`.

@@ -490,8 +490,16 @@ private struct LocalTrustKeychain {
     sendTrust(command)
   }
 
+  var canManageSavedTrusts: Bool {
+    guard flow.canManageSavedTrusts(restarting: restartToken != nil) else { return false }
+    switch trust.phase {
+    case .sending, .polling, .waiting: return flow.step == .idle || flow.step == .failed || flow.step == .devices
+    default: return true
+    }
+  }
+
   func forget(_ credential: LocalTrustCredential) {
-    guard trustStore.remove(credential) else { return }
+    guard canManageSavedTrusts, savedTrusts.contains(credential), trustStore.remove(credential) else { return }
     savedTrusts.removeAll { $0 == credential }
     rejectedTrustIDs.remove(credential.id)
     if trust.credential == credential {
@@ -803,15 +811,6 @@ struct WiFiSetup: View {
               if !link.trustMessage.isEmpty { Text(link.trustMessage).foregroundStyle(.red) }
             }
           }
-          if !link.savedTrusts.isEmpty {
-            Section("Saved Jetpacks") {
-              ForEach(link.savedTrusts, id: \.id) { credential in
-                Button("Forget \(credential.id)", role: .destructive) { forgetCredential = credential }
-              }
-              Text("Forgetting here removes only this iPhone's key. To revoke the key on Jetpack, hold BOOT for 5 seconds in the live idle screen until prompted. Release it, then press BOOT again to confirm. Wi-Fi, tracks, and server pairing stay unchanged.")
-                .font(.footnote).foregroundStyle(.secondary)
-            }
-          }
           if link.report.contains("setup:0 wc:1") {
             Section("Wi-Fi · 2.4 GHz") {
               if link.report.contains("WiFi:on") {
@@ -829,6 +828,15 @@ struct WiFiSetup: View {
             }
           }
         default: ProgressView()
+        }
+        if link.canManageSavedTrusts && !link.savedTrusts.isEmpty {
+          Section("Saved Jetpacks") {
+            ForEach(link.savedTrusts, id: \.id) { credential in
+              Button("Forget \(credential.id)", role: .destructive) { forgetCredential = credential }
+            }
+            Text("Forgetting here removes only this iPhone's key. To revoke the key on Jetpack, hold BOOT for 5 seconds in the live idle screen until prompted. Release it, then press BOOT again to confirm. Wi-Fi, tracks, and server pairing stay unchanged.")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
         }
       }
       .navigationTitle("Jetpack debug")

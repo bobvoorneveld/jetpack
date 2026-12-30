@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func savedTrustManagementSurvivesDisconnectAndTransportFailure() {
+  var flow = WiFiFlow()
+  for step in [WiFiFlow.Step.idle, .failed, .devices, .networks, .success] {
+    _ = flow.begin(step)
+    #expect(flow.canManageSavedTrusts(restarting: false))
+    #expect(!flow.canManageSavedTrusts(restarting: true))
+  }
+  for step in [WiFiFlow.Step.searching, .connecting, .sending] {
+    _ = flow.begin(step)
+    #expect(!flow.canManageSavedTrusts(restarting: false))
+  }
+}
+
 @Test func rememberUsesLocalEligibilityWithoutAssociation() throws {
   var flow = WiFiFlow()
   let report = "GPS WiFi:off setup:0 wc:1 pc:1 ps:idle lt:open"
