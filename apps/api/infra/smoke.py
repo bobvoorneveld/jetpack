@@ -220,6 +220,19 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
                     print('PASS browser credential persisted in disposable PostgreSQL; logout revocation stored')
             return
 
+        if not any(os.environ.get(key) == '1' for key in ('JETPACK_P3_ONLY', 'JETPACK_P4_ONLY')):
+            alice, bob = uuid.uuid4(), uuid.uuid4()
+            sql(f"INSERT INTO users VALUES ('{alice}'), ('{bob}')")
+            result = sp.run(['swift', 'test', '-j', '2', '--filter', 'syncDatabaseAccess'],
+                            cwd=ROOT, timeout=120, text=True, stdout=sp.PIPE,
+                            env=os.environ | env | {'JETPACK_SYNC_ALICE': str(alice), 'JETPACK_SYNC_BOB': str(bob)})
+            print(result.stdout, flush=True)
+            result.check_returncode()
+            assert 'Completed scoped sync transaction fixture' in result.stdout, 'Swift integration test did not run'
+            sql(f"DELETE FROM users WHERE id IN ('{alice}', '{bob}')")
+            if os.environ.get('JETPACK_SYNC_ONLY') == '1':
+                return
+
         from p4_smoke import exercise
         exercise(sql, running, enabled, request, headers, user, other)
         sql(f"DELETE FROM sessions WHERE token_digest <> sha256('{token}')")

@@ -114,6 +114,16 @@ A well-formed, admitted proof spends its matching nonce even on signature failur
 
 After building, `JETPACK_P3_ONLY=1 python3 -B infra/smoke.py` runs the disposable P4 enrollment through P3 exchange and unlink, including simultaneous replay, wrong proofs, expiry during a delayed insert, scope and rate limits. Ordinary smoke includes these tests. This is local HTTP with synthetic keys and TLS PostgreSQL, not gateway or hardware verification.
 
+## Owner-scoped sync authorization (#30)
+
+`PostgresClient.withSyncAccess` is an internal transaction gate, not a route. It derives the owner and optional device from the opaque session token. `expectedOwner` is an additional constraint, not a credential; pass nil only when there is no target owner to compare. The gate locks the active session and, for devices, its matching non-revoked P4 enrollment. It checks expiry after locking and rechecks authorization before returning from the transaction. Denial returns nil; a lost grant rolls back work. Storage and uncertain commit errors propagate. The existing user-only routes are unchanged.
+
+Only an enrolled device can upload a Mission for its own device ID. Both users and devices may sync their owner's discoveries. Historic tracks, deletion and account management require user sessions. These checks do not replace route-specific credential, CSRF or origin checks.
+
+No Mission or discovery storage or sync endpoints exist yet. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
+
+Ordinary smoke runs a filtered Swift integration test against its disposable TLS database with the application grants, two synthetic owners, multiple devices, revocation and expiry during a write. To run only this fixture use `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` from the test environment above. Standalone `swift test -j 2` exercises the policy and skips the database fixture.
+
 ## Full-chain browser verification
 
 After `npm ci && npm run build` in `apps/web` and the API build above, run from `apps/api`:
