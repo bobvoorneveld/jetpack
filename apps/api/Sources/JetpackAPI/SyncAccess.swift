@@ -3,12 +3,14 @@ import Hummingbird
 import PostgresNIO
 
 enum SyncOperation: Sendable {
+    case identifyRecorder
     case uploadMission(device: UUID)
     case syncDiscoveries
     case readTracks, deleteMission, manageAccount
 
     func allows(sessionDevice: UUID?) -> Bool {
         switch self {
+        case .identifyRecorder: sessionDevice != nil
         case .uploadMission(let device): sessionDevice == device
         case .syncDiscoveries: true
         case .readTracks, .deleteMission, .manageAccount: sessionDevice == nil

@@ -54,7 +54,7 @@ def check(cluster):
         else:
             sql(migration.read_text())
     tables = sql("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1")
-    assert tables.splitlines() == ['device_challenges', 'devices', 'email_credentials', 'missions', 'pairing', 'pairing_attempts', 'passkeys', 'sessions', 'users'], repr(tables)
+    assert tables.splitlines() == ['device_challenges', 'devices', 'email_credentials', 'mission_chunks', 'missions', 'pairing', 'pairing_attempts', 'passkeys', 'sessions', 'users'], repr(tables)
     print('PASS identity and Mission migrations on empty database', flush=True)
 
     # Independently upgrade a populated 006 database inside the disposable cluster.
@@ -77,13 +77,20 @@ def check(cluster):
         JOIN devices d ON d.user_id=u.id JOIN sessions s ON s.device_id=d.id"""
     before = upgrade(snapshot)
     upgrade((migrations / '007_missions.sql').read_text())
-    assert before and upgrade(snapshot) == before
     assert upgrade('SELECT count(*) FROM public.missions') == '0'
+    from mission_smoke import MISSION, ORIGINAL, exercise_upload
+    upgrade(f"""INSERT INTO public.missions
+        SELECT user_id,'{MISSION}',id,1,0,1700000000123,91000,7,decode('{ORIGINAL.hex()}','hex') FROM devices""")
+    upgrade((migrations / '008_mission_chunks.sql').read_text())
+    assert before and upgrade(snapshot) == before
+    assert upgrade("SELECT encode(original,'hex') FROM public.missions") == ORIGINAL.hex()
+    assert upgrade('SELECT count(*) FROM public.mission_chunks') == '0'
     print('PASS Mission upgrade preserves accounts, credentials, devices and sessions', flush=True)
     api_secret = secrets.token_hex(24)
     sql(f"""CREATE ROLE jetpack_api LOGIN PASSWORD '{api_secret}';
 GRANT USAGE ON SCHEMA public TO jetpack_api;
 GRANT SELECT, INSERT ON public.missions TO jetpack_api;
+GRANT SELECT, INSERT, DELETE ON public.mission_chunks TO jetpack_api;
 GRANT SELECT, INSERT, DELETE ON public.device_challenges TO jetpack_api;
 GRANT SELECT, INSERT, UPDATE (state, code, secret_digest, account, approval, nonce, comparison, accepted, failures)
     ON public.pairing TO jetpack_api;
@@ -246,6 +253,9 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
             return
 
         if not any(os.environ.get(key) == '1' for key in ('JETPACK_P3_ONLY', 'JETPACK_P4_ONLY')):
+            exercise_upload(sql, running, request, token, API_PORT)
+            if os.environ.get('JETPACK_UPLOAD_ONLY') == '1':
+                return
             alice, bob = uuid.uuid4(), uuid.uuid4()
             sql(f"INSERT INTO users VALUES ('{alice}'), ('{bob}')")
             # nextval survives rollback, proving the insert ran before access expired.
