@@ -2,6 +2,7 @@
 from base64 import b64encode, b64decode
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 import json
 import secrets
 import time
@@ -151,7 +152,98 @@ def exercise(sql, running, enabled, request, headers, user, other):
         call('pairings/status', ref, d, 401)
         print('PASS P4 strict issuance, authenticated approval, Ed25519, restart and atomic ownership', flush=True)
 
+    def check_access():
+        def access_challenge():
+            start = int(time.time())
+            packet = call('devices/challenge', {'fingerprint': fp})
+            assert set(packet) == {'nonce', 'audience', 'expiresAt'}
+            assert len(b64decode(packet['nonce'])) == 32 and packet['audience'] == headers['Origin']
+            assert start + 60 <= packet['expiresAt'] <= int(time.time()) + 60
+            return packet
+
+        packet = access_challenge()
+        assert packet['nonce'] != access_challenge()['nonce']
+        print('PASS P3 fresh enrolled device challenge', flush=True)
+        def access_proof(packet, signer=key, context=b'jetpack:p3:device-access:v1'):
+            message = (context + b'\0' + packet['audience'].encode() + b'\0' + b64decode(fp)
+                       + b64decode(packet['nonce']) + packet['expiresAt'].to_bytes(8, 'big'))
+            return {'nonce': packet['nonce'], 'signature': b64(signer.sign(message))}
+
+        token_path = 'devices/token'
+        signed = access_proof(packet)
+        start = time.time()
+        session_data = call(token_path, signed)
+        assert set(session_data) == {'token', 'expiresAt'}
+        token = session_data['token']
+        assert len(b64decode(token + '=', validate=True)) == 32
+        assert int(start) + 900 <= session_data['expiresAt'] <= int(time.time()) + 900
+        predicate = f"token_digest=decode('{hashlib.sha256(token.encode()).hexdigest()}', 'hex')"
+        assert sql(f"""SELECT count(*) FROM sessions WHERE {predicate} AND user_id='{user}'
+                    AND device_id='{receipt['deviceId']}' AND revoked_at IS NULL
+                    AND extract(epoch FROM expires_at)={session_data['expiresAt']}""") == '1'
+        assert request('GET', '/v1/me', {'Authorization': 'Bearer ' + token})[0] == 401
+        inventory(alice | {'Cookie': '__Host-jetpack=' + token}, 401)
+        call(token_path, signed, expected=401)
+        print('PASS P3 single-use Ed25519 exchange, digest only, no user rights', flush=True)
+        for path, body in [('devices/challenge', {'fingerprint': fp}), (token_path, signed)]:
+            base = {'Content-Type': 'application/json'}
+            assert request('POST', '/v1/' + path, base, json.dumps(body))[0] == 400
+            call(path, body, {'x-real-ip': '192.0.2.9'}, 400)
+            for field in ('Origin', 'Authorization', 'Cookie', 'X-Jetpack-Account', 'X-Jetpack-CSRF', 'Sec-Fetch-Site'):
+                for mixed in ({field: ''}, {field: '', field.lower(): 'second'}):
+                    assert request('POST', '/v1/' + path, base | source | mixed, json.dumps(body))[0] == 401, field
+            call(path, dict(body, owner=str(user)), expected=400)
+            call(path, '{"nonce":"",' + json.dumps(body)[1:], expected=400)
+        print('PASS P3 rejects mixed headers, missing/duplicate source and unexpected JSON', flush=True)
+
+        def deadline(seconds):
+            current = access_challenge()
+            current['expiresAt'] = int(sql(f"""UPDATE device_challenges
+                SET expires_at=floor(extract(epoch FROM clock_timestamp()))::bigint + {seconds}
+                WHERE nonce=decode('{current['nonce']}', 'base64') RETURNING expires_at"""))
+            return access_proof(current)
+
+        call(token_path, deadline(-1), expected=401)
+        sql("""CREATE FUNCTION delay_session() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                PERFORM pg_sleep(1.2); RETURN NEW; END $$;
+                CREATE TRIGGER delay_session BEFORE INSERT ON sessions
+                FOR EACH ROW EXECUTE FUNCTION delay_session();""")
+        call(token_path, deadline(1), expected=401)
+        sql('DROP TRIGGER delay_session ON sessions; DROP FUNCTION delay_session()')
+        assert sql(f"SELECT count(*) FROM sessions WHERE device_id='{receipt['deviceId']}'") == '1'
+        print('PASS P3 expiry before and during session insertion leaves no grant', flush=True)
+        sql('TRUNCATE pairing_attempts')
+        for bad in (dict(signature=signature['signature']),
+                    dict(signer=Ed25519PrivateKey.generate()),
+                    dict(context=b'jetpack:p4:physical-accept:v1'),
+                    dict(audience='https://other.invalid')):
+            current = access_challenge()
+            if 'signature' in bad:
+                bad_proof = access_proof(current) | bad
+            elif 'audience' in bad:
+                bad_proof = access_proof(current | bad)
+            else:
+                bad_proof = access_proof(current, **bad)
+            call(token_path, bad_proof, expected=401)
+            call(token_path, access_proof(current), expected=401)
+        once = json.dumps(access_proof(access_challenge()))
+        with ThreadPoolExecutor(2) as pool:
+            results = pool.map(lambda _: request('POST', '/v1/devices/token',
+                               source | {'Content-Type': 'application/json'}, once)[0], range(2))
+            assert sorted(results) == [200, 401]
+        print('PASS P3 wrong key, audience, P4 proof, context and concurrent replay denied', flush=True)
+        call(token_path, signed, expected=429)
+        for _ in range(5):
+            access_challenge()
+        call('devices/challenge', {'fingerprint': fp}, {'X-Real-IP': '192.0.2.19'}, 429)
+        call('devices/challenge', {'fingerprint': b64(bytes(32))}, expected=429)
+        sql('TRUNCATE pairing_attempts')
+        print('PASS P3 separate source and fingerprint limits', flush=True)
+        outstanding = access_proof(access_challenge())
+        return predicate, outstanding, token_path
+
     with running(**enabled):
+        predicate, outstanding, token_path = check_access()
         route = 'devices/' + receipt['deviceId']
         call('pairings', create, expected=409)
         call(route, None, bob, 404, 'DELETE')
@@ -161,10 +253,17 @@ def exercise(sql, running, enabled, request, headers, user, other):
                 VALUES (sha256('synthetic-device'),'{user}','{receipt['deviceId']}',now()+interval '1 hour')""")
         call(route, None, alice, 204, 'DELETE')
         assert sql("SELECT revoked_at IS NOT NULL FROM sessions WHERE token_digest=sha256('synthetic-device')") == 't'
+        assert sql(f"SELECT revoked_at IS NOT NULL FROM sessions WHERE {predicate}") == 't'
+        call(token_path, outstanding, expected=401)
+        call('devices/challenge', {'fingerprint': fp}, expected=401)
+        print('PASS P3 unlink revokes sessions and outstanding proof', flush=True)
         assert inventory(alice) == {'devices': []}
         call(route, None, alice, 404, 'DELETE')
         call('devices/pair', ref, alice, 409)
         print('PASS P4 owner-only revocation closes device sessions without replay', flush=True)
+
+    if os.environ.get('JETPACK_P3_ONLY') == '1':
+        return
 
     def approve_new(who):
         current = issue()
