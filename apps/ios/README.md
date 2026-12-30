@@ -30,6 +30,8 @@ Saved Jetpacks is also available while disconnected, after a failed connection a
 
 Build 26 performs local enrollment over authenticated bootstrap Bluetooth even with `WiFi:off`. Configured firmware (`setup:0 wc:1`) and new firmware (`setup:1 wc:0`) must offer `lt:open`. Compare all six digits locally and press BOOT only on a match. This does not link a server account.
 
+Build 27 also checks for a saved pairing when the 45-second enrollment deadline expires after `QUEUED` without a final status. It uses the same bounded reconnect attempts, never resends enrollment and does not infer trust from a timeout. Explicit cancellation prevents this recovery. To check for timing issues, repeat fresh QR/BOOT enrollment with the sheet open and record whether trust is verified without reopening it. Test saved reconnects separately.
+
 Firmware 0.5.13 restarts about three seconds after it saves local trust. Keep the Jetpack sheet open. Build 23 ends the bootstrap connection when it receives authenticated `lt:saved`, waits five seconds, then searches again for the exact newly saved device. It retries discovery or transport failures twice. Controls stay disabled until a Security 2 session returns `lt:trusted`.
 
 Automatic reconnect never falls back to QR pairing and never removes the saved credential. Closing the sheet or starting another search cancels pending restart work. If all three attempts fail, use **Find Jetpack** to start a new attempt.

@@ -20,6 +20,18 @@ import Testing
   #expect(WiFiFlow.pairing("GPS setup:1 wc:0 pc:1 ps:idle lt:trusted") == nil)
 }
 
+@Test func enrollmentDeadlineChecksOnlyTheQueuedKeyUnlessCancelled() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  var trust = LocalTrustFlow()
+  _ = trust.begin(key, report: "GPS lt:open")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == nil)
+  trust.acceptReply("QUEUED")
+  trust.resume(report: "GPS lt:wait:123456")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == key)
+  #expect(trust.cancel() == "tstop")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == nil)
+}
+
 @Test func statusLinkLossBeforeDisconnectRecoversOnlyOnce() throws {
   let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
   var trust = LocalTrustFlow()

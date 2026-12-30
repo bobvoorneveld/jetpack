@@ -64,6 +64,7 @@ struct LocalTrustFlow {
   }
 
   func recoveryKey(stage: BenchDiagnosticStage, category: BenchDiagnosticErrorCategory) -> LocalTrustCredential? {
+    if stage == .timeout && category == .timeout { return interruptedEnrollment }
     guard category == .transport || category == .linkFailure,
           stage == .disconnect || stage == .firstStatusReply else { return nil }
     return interruptedEnrollment

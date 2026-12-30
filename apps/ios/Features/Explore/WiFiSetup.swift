@@ -450,7 +450,10 @@ private struct LocalTrustKeychain {
     trustTimeout?.cancel()
     trustTimeout = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(45)) } catch { return }
-      guard let self, self.trust.cancel() != nil else { return }
+      guard let self, !Task.isCancelled, self.trust.credential == credential else { return }
+      if self.trust.recoveryKey(stage: .timeout, category: .timeout) != nil,
+         self.recoverInterruptedEnrollment() { return }
+      guard self.trust.cancel() != nil else { return }
       self.sendTrust("tstop")
       self.trustMessage = String(localized: "Remembering Jetpack timed out.")
     }
