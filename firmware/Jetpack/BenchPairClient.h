@@ -27,7 +27,7 @@ public:
     const char* secret() const { return s.token; }
     const char* lookup() const { return s.code; }
     const char* comparison() const { return s.digits; }
-    uint64_t expiry() const { return s.deadline; }
+    uint64_t expiry() const { return s.localDeadline; }
     void clear() { sodium_memzero(&s, sizeof s); }
 
     bool start(uint64_t utc) {
@@ -242,11 +242,11 @@ private:
         Byte id[16];
         char encoded[25];
         char request[160], token[45], code[9], digits[7];
-        uint64_t deadline, last;
+        uint64_t deadline, localDeadline, last;
     } s{};
 
     bool live(uint64_t utc) const {
-        return s.last && utc >= s.last && (!s.deadline || utc < s.deadline);
+        return s.last && utc >= s.last && (!s.localDeadline || utc < s.localDeadline);
     }
     bool available(uint64_t utc) {
         if (!live(utc)) { clear(); return false; }
@@ -267,13 +267,14 @@ private:
         return true;
     }
     int32_t issued(const Reply& r, uint64_t utc) {
+        constexpr uint64_t lifetime = 300, clockTolerance = 5;
         Byte secretBytes[32];
         char expected[45];
         encode(fingerprint, expected);
         int32_t failure = 0;
         if (r.fields != 5 || !r.deadline) failure = 2; // schema
-        else if (r.deadline <= utc) failure = 3; // expired
-        else if (r.deadline - utc > 300) failure = 4; // too far
+        else if (r.deadline <= utc || utc - s.last >= lifetime) failure = 3; // expired
+        else if (r.deadline - utc > lifetime + clockTolerance) failure = 4; // too far
         else if (!numeric(r.code, 8)) failure = 5; // code
         else if (strcmp(r.fp, expected)) failure = 6; // fingerprint
         else if (!decode(r.id, s.id)) failure = 7; // id
@@ -283,7 +284,9 @@ private:
         strcpy(s.encoded, r.id);
         strcpy(s.token, r.token);
         strcpy(s.code, r.code);
-        s.deadline = r.deadline;
+        s.deadline = r.deadline; // Exact server value for status and signed confirmation.
+        // During Create, last is still the start time; live() ruled out clock rollback.
+        s.localDeadline = r.deadline - s.last > lifetime ? s.last + lifetime : r.deadline;
         return 0;
     }
 };

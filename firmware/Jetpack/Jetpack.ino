@@ -128,7 +128,7 @@ void setup() {
   benchEvent(35,simmap::psramTotal()/1024);
   benchEvent(36,simmap::psramFree()/1024);
   benchEvent(37,simmap::ready() ? int(simmap::placement()==simmap::Placement::psram) : -1);
-  Serial.print("Jetpack v0.5.16 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
+  Serial.print("Jetpack v0.5.17 First Mission | USB 115200 | GPS RX GPIO4 9600 | RGB off\n");
   char memoryReport[112]{};
   simmap::startupReport(memoryReport,sizeof memoryReport);
   Serial.print(memoryReport);
@@ -159,7 +159,7 @@ void drawSplash() {
   screenTFT.setTextSize(2);
   screenTFT.setTextColor(iceColor);
   screenTFT.setCursor(84,186);
-  screenTFT.print("v0.5.16");
+  screenTFT.print("v0.5.17");
 }
 
 // Animate only the perimeter, without clearing the logo.

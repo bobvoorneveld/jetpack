@@ -111,8 +111,39 @@ int main() {
 
   begin(client, now);
   reply(json, "1800000301");
+  assert(client.receive(201, json, now, &reason, &skew));
+  assert(reason == 0 && skew == 0 && client.expiry() == now + 300);
+  assert(client.poll(now + 299));
+  assert(client.receive(200, R"({"state":"pending","expiresAt":1800000301})", now + 299));
+  assert(!client.poll(now + 300));
+
+  begin(client, now);
+  reply(json, "1800000310");
+  assert(client.receive(201, json, now + 10));
+  assert(client.expiry() == now + 300 && !client.poll(now + 300));
+  begin(client, now);
+  reply(json, "1800000600");
+  assert(!client.receive(201, json, now + 300, &reason, &skew) && reason == 3);
+
+  begin(client, now);
+  reply(json, "1800000305");
+  assert(client.receive(201, json, now) && client.expiry() == now + 300);
+  assert(client.poll(now + 1));
+  assert(!client.receive(200, R"({"state":"pending","expiresAt":1800000300})", now + 1));
+
+  begin(client, now);
+  reply(json, "1800000299");
+  assert(client.receive(201, json, now) && client.expiry() == now + 299);
+  begin(client, now);
+  reply(json, "1800000301", "12345678", "invalid");
+  assert(!client.receive(201, json, now, &reason, &skew) && reason == 6 && skew == 301);
+  begin(client, now);
+  reply(json, "1800000000");
+  assert(!client.receive(201, json, now, &reason, &skew) && reason == 3 && skew == 0);
+  begin(client, now);
+  reply(json, "1800000306");
   assert(!client.receive(201, json, now, &reason, &skew));
-  assert(reason == 4 && skew == 301);
+  assert(reason == 4 && skew == 306);
 
   begin(client, now);
   reply(json, "1800100000");
