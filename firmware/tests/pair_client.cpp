@@ -92,7 +92,53 @@ static void reply(char* output, const char* expiry, const char* code = "12345678
       deviceID, deviceSecret, code, fp, expiry);
 }
 
+struct Slot final : benchPair::Signer {
+  Byte tag = 2;
+  bool publicKey(Byte (&out)[32]) override {
+    if (!tag) return false;
+    memset(out, tag, sizeof out);
+    return true;
+  }
+  bool sign(const Byte (&expected)[32], const Byte*, size_t, Byte (&sig)[64]) override {
+    Byte current[32];
+    if (!publicKey(current) || memcmp(current, expected, sizeof current)) return false;
+    memset(sig, 0x55, sizeof sig);
+    return true;
+  }
+};
+
+static void continuity() {
+  Slot slot;
+  constexpr uint64_t now = 1800000000;
+  char json[512];
+  char encodedKey[45];
+  Byte expected[32];
+  memset(expected, 2, sizeof expected);
+  sodium_bin2base64(encodedKey, sizeof encodedKey, expected, sizeof expected, sodium_base64_VARIANT_ORIGINAL);
+  for (int i = 0; i < 10; ++i) {
+    benchPair::Client c(slot);
+    slot.tag = 0;
+    assert(!c.start(now) && !*c.body());
+    slot.tag = 2;
+    assert(c.start(now));
+    assert(strstr(c.body(), encodedKey));
+    assert(!*c.secret() && !*c.comparison());
+    reply(json, "1800000300");
+    assert(c.receive(201, json, now) && c.poll(now+1));
+    snprintf(json, sizeof json, R"({"state":"approved","expiresAt":1800000300,"approvalId":"%s","nonce":"%s","comparison":"123456","audience":"https://staging.jetpack.bobvoorneveld.nl"})", id(), fingerprint());
+    assert(c.receive(200, json, now+1));
+    if (i == 9) slot.tag = 3;
+    assert(c.accept(now + 2) == (i != 9));
+    if (i == 9) assert(!*c.body() && !*c.secret());
+    else assert(strstr(c.body(), "VVVVVVVV"));
+    c.clear();
+    slot.tag = 0;
+    assert(!c.start(now + 3) && !*c.body());
+  }
+}
+
 int main() {
+  continuity();
   constexpr uint64_t now = 1800000000;
   char json[512];
   int32_t reason = 0;

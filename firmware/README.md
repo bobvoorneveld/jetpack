@@ -2,6 +2,12 @@
 
 Refs #13, #33, #43, #44, #46, #65 and #79. **v0.5.17 First Mission diagnostics** starts in live GPS mode. An unpaired device starts its bounded Security2 BLE session and shows its QR automatically, without a BOOT press. When started with saved credentials, the secure BLE bench advertises `wc:1` in its status and accepts `woff` (disconnect without forgetting) and `won` (reconnect). Check `WiFi:on` for an assigned IP, not just command acceptance. Disconnect does not power down the radio.
 
+## Server identity boundary (#33)
+
+The running bench still uses a RAM-only signing key. A restart loses that identity even if local Bluetooth trust survives. No flash writes, eFuse provisioning or new server permissions are introduced by this interface.
+
+`benchPair::Client` can instead borrow a `Signer` for its entire lifetime. The provider must load the enrolled public key, reject a missing or changed signing key and never silently provision a replacement. A provider failure stops enrollment without falling back to RAM. `tests/pair_client.cpp` simulates client recreation and provider failures; it does not exercise protected storage, physical restarts or sync.
+
 ## Local BLE trust
 
 The temporary Security2 QR remains the only bootstrap. An unpaired device starts it automatically on the first live loop and keeps it bounded to 15 minutes. Once the authenticated `jp-debug` service is available, status reports `lt:open`, including before Wi-Fi provisioning with `setup:1 wc:0`. The phone may then queue `trust:<8 uppercase hex ID>:<64 uppercase hex secret>`. The device displays the same six digits returned as `lt:wait:NNNNNN`. Compare both screens and press BOOT again within 45 seconds only when they match. `tstop`, disconnect, timeout, a concurrent control, or a stale command cancels the attempt.

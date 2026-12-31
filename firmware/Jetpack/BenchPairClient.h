@@ -7,9 +7,19 @@
 #endif
 
 namespace benchPair {
+struct Signer {
+    // Load only. Never provision a replacement on a read error.
+    virtual bool publicKey(uint8_t (&key)[32]) = 0;
+    // Sign only with the key matching expected, or fail without substitution.
+    virtual bool sign(const uint8_t (&expected)[32], const uint8_t* message,
+                      size_t size, uint8_t (&signature)[64]) = 0;
+protected:
+    ~Signer() = default;
+};
 class Client {
 public:
     Client() = default;
+    explicit Client(Signer& source) : signer(&source) {}
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
     ~Client() { clear(); sodium_memzero(sk, sizeof sk); }
@@ -32,8 +42,9 @@ public:
 
     bool start(uint64_t utc) {
         if (!utc || s.last) return false;
-        if (!ready) {
-            if (sodium_init() < 0 || crypto_sign_keypair(pk, sk) != 0 ||
+        if (signer || !ready) {
+            if (sodium_init() < 0 ||
+                (signer ? !signer->publicKey(pk) : crypto_sign_keypair(pk, sk) != 0) ||
                 crypto_hash_sha256(fingerprint, pk, sizeof pk) != 0) return false;
             ready = true;
         }
@@ -70,10 +81,11 @@ public:
         p += 6;
         for (int i = 7; i >= 0; --i) *p++ = Byte(s.deadline >> (8*i));
         Byte sig[64];
-        int result = crypto_sign_detached(sig, nullptr, message, sizeof message, sk);
+        const bool signedOk = signer ? signer->sign(pk, message, sizeof message, sig)
+            : crypto_sign_detached(sig, nullptr, message, sizeof message, sk) == 0;
         sodium_memzero(message, sizeof message);
         sodium_memzero(s.digits, sizeof s.digits);
-        if (result == 0) {
+        if (signedOk) {
             char proof[89];
             encode(sig, proof);
             snprintf(s.request, sizeof s.request, "{\"id\":\"%s\",\"signature\":\"%s\"}", s.encoded, proof);
@@ -81,7 +93,7 @@ public:
             s.op = Confirm;
         } else clear();
         sodium_memzero(sig, sizeof sig);
-        return result == 0;
+        return signedOk;
     }
     bool cancel(uint64_t utc) {
         if (!available(utc)) return false;
@@ -138,6 +150,7 @@ public:
 
 private:
     using Byte = unsigned char;
+    Signer* const signer = nullptr; // Borrowed for the client lifetime; null only for RAM bench.
     Byte sk[64]{}, pk[32]{}, fingerprint[32]{};
     bool ready = false;
     template<size_t N, size_t M>
