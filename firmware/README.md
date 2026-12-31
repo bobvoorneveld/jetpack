@@ -46,6 +46,31 @@ The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. 
 
 `NO SYNC` is literal: no persistent track storage, sync, Wi-Fi setup or hardware acceptance in this sketch.
 
+## Trusted discovery snapshots
+
+`Jetpack/DiscoverySnapshot.h` contains the first map-sync slice. A
+`SnapshotReceiver<Capacity>` keeps two fixed-size in-RAM slots and publishes a
+complete snapshot only after the trusted binding, generation, per-layer count,
+strict axial ordering, and supplied integrity result pass. Sparks and Sectors
+are independent sorted `(q,r)` lists of signed 32-bit cells. A zero-cell layer
+is valid. Generation `0` and non-increasing generations are rejected, including
+unchanged no-op snapshots. Interrupted, unauthorized, malformed, truncated,
+oversized, out-of-order, duplicate, or corrupt transfers leave the last
+published snapshot untouched. The receiver is noncopyable and performs no
+allocation. It does not merge with unsynced discoveries. This slice has no
+wire format or authentication protocol; its caller supplies the trusted
+binding and validated integrity result. Use one receiver per nonzero local
+binding handle on a single thread, abort on access loss, and destroy it and
+discard all borrowed views on owner change. Views expire at the next successful
+commit. This is not yet connected to the sketch, network or flash.
+
+Run the synthetic host test from `firmware` with:
+
+```sh
+d=$(mktemp -d) && clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
+  tests/discovery_snapshot.cpp -o "$d/test" && "$d/test"
+```
+
 ## Authenticated BLE replay upload
 
 After the existing Security2 `jp-debug` session has returned `status`, the upload wire values are ASCII with no newline. `b:<count>:<sparks>:<sectors>:<crc32>` starts a RAM upload. `d:<decimal byte offset>:<lowercase hex bytes>` writes 1 to 64 bytes at the next offset. `e` validates the complete replay payload and leaves it loaded but stopped. `x` discards it. A request accepted by the main-loop mailbox returns `QUEUED`; an occupied mailbox returns `BUSY`. Poll `?`: it returns `WAIT` while a request is pending or in the loop, then `OK:<decimal cumulative received bytes>` after `b`, `d`, `e` or `x`, or `ERR` after rejection. Counts, offsets, CRC, ordering, payload length and replay contents are bounded and validated. Uploads expire after 30 seconds without activity. An active ride blocks a new upload; a stopped route may be replaced. Replay upload is BLE-only. Serial retains diagnostics and local playback controls but does not accept route data.
