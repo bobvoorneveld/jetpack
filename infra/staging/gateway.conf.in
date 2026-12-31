@@ -90,24 +90,6 @@ server {
     proxy_set_header Authorization "";
     proxy_set_header X-Forwarded-Proto https;
     proxy_set_header X-Forwarded-For $remote_addr;
-    location = /universe.json {
-        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
-        auth_request /_session;
-        alias @PRIVATE_FIXTURE@;
-        default_type application/json;
-    }
-    location = /_session {
-        internal;
-        proxy_pass_request_body off;
-        proxy_set_header Content-Length "";
-        proxy_set_header Authorization "";
-        proxy_set_header Cookie $http_cookie;
-        proxy_set_header Host $host;
-        proxy_set_header Connection close;
-        proxy_set_header X-Forwarded-Proto https;
-        proxy_set_header X-Forwarded-For $remote_addr;
-        proxy_pass http://@BACKEND@/v1/me;
-    }
     location = / { try_files /index.html =404; }
     location = /index.html { }
     # Debit rejected Authorization without forwarding the original request.
@@ -183,6 +165,42 @@ server {
             proxy_pass http://@BACKEND@;
         }
         return 404;
+    }
+    location ~ "^/v1/missions(/[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})?$" {
+        access_log off;
+        if ($request_uri != $uri) { return 404; }
+        if ($request_method != GET) { return 405; }
+        if ($jetpack_p4_caller != user) { return 401; }
+        proxy_max_temp_file_size 0;
+        # Preserve even empty Authorization for the API's mixed-principal check.
+        proxy_set_header Host $host;
+        proxy_set_header Connection close;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://@BACKEND@;
+    }
+    location = /v1/device/discoveries {
+        access_log off;
+        if ($request_uri != $uri) { return 404; }
+        if ($request_method != GET) { return 405; }
+        if ($http_authorization !~* "^Bearer [A-Za-z0-9+/]{43}$") { return 401; }
+        if ($http_cookie != "") { return 401; }
+        if ($http_origin != "") { return 401; }
+        if ($http_sec_fetch_site != "") { return 401; }
+        if ($http_x_jetpack_account != "") { return 401; }
+        if ($http_x_jetpack_csrf != "") { return 401; }
+        limit_conn jetpack_staging_connections 8;
+        limit_conn jetpack_staging_upload_connections 2;
+        limit_req zone=jetpack_staging_all burst=40 nodelay;
+        limit_req zone=jetpack_staging_upload burst=10 nodelay;
+        proxy_max_temp_file_size 0;
+        proxy_set_header Host $host;
+        proxy_set_header Connection close;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://@BACKEND@;
     }
     location ~ ^/v1/missions/(append|finalize)$ {
         access_log off;

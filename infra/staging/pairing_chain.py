@@ -23,9 +23,6 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-# Only the tracked synthetic apps/web/private/universe.json from 97d0998.
-FIXTURE_BLOB = '579de2a9eb91e37dd0ec9c0e933a3c512782d1f7'
-FIXTURE_SHA256 = '046a0c22a1106ec1dabb1d8addab6351f72e7ea9efda114d039258b6fe11404d'
 
 
 def manifest(args):
@@ -37,7 +34,7 @@ def manifest(args):
              'chromium.br': args.web / 'node_modules/@sparticuz/chromium/bin/chromium.br',
              'pairing_chain.py': Path(__file__).resolve(), 'pairing_chain.mjs': HERE / 'pairing_chain.mjs'}
     files.update({p.name: p for p in sorted((infra / 'migrations').glob('*.sql'))})
-    hashes = {'synthetic universe': FIXTURE_SHA256}
+    hashes = {}
     for name, path in files.items():
         with path.open('rb') as stream:
             hashes[name] = hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -99,7 +96,7 @@ def gateway(root, https, api_port, args):
     values = dict(HTTP_LISTEN=f'127.0.0.1:{port()}', HTTPS_LISTEN=f'127.0.0.1:{https}',
                   HTTP_IPV6_LISTEN='', HTTPS_IPV6_LISTEN='', SERVER_NAME='localhost',
                   CERTIFICATE=cert, CERTIFICATE_KEY=key, PUBLIC_ROOT=args.dist,
-                  PRIVATE_FIXTURE=root / 'universe.json', ACME_ROOT=root / 'acme',
+                  ACME_ROOT=root / 'acme',
                   BACKEND=f'127.0.0.1:{api_port}', ACCESS_LOG='/dev/null')
     template = args.template.read_text()
     for name, value in values.items():
@@ -128,16 +125,12 @@ def gateway(root, https, api_port, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--negative', choices=['fixture', 'poll', 'fingerprint', 'invitation', 'owner', 'timeout'],
+    parser.add_argument('--negative', choices=['poll', 'fingerprint', 'invitation', 'owner', 'timeout'],
                         help='Deliberately break one check; expect nonzero exit')
     for arg in ('api', 'web', 'template', 'dist'):
         parser.add_argument(arg, type=lambda s: Path(s).resolve(), nargs='?' if arg == 'dist' else None)
     args = parser.parse_args()
     args.dist = args.dist or args.web / 'dist'
-    fixture = sp.check_output(['git', 'cat-file', 'blob', FIXTURE_BLOB], cwd=HERE)
-    if args.negative == 'fixture':
-        fixture += b' '
-    assert hashlib.sha256(fixture).hexdigest() == FIXTURE_SHA256, 'unrecognized synthetic fixture'
     inputs = manifest(args)
     for name, digest in inputs.items():
         print('SHA256', name, digest, flush=True)
@@ -155,7 +148,6 @@ def main():
         enabled['JETPACK_AUTH_ORIGIN'] = f'https://localhost:{https}'
         with tempfile.TemporaryDirectory(prefix='chain28-', dir=os.environ['TMPDIR']) as work:
             root = Path(work)
-            (root / 'universe.json').write_bytes(fixture)
             with running(**enabled), gateway(root, https, api_port, args) as cert:
                 cmd = ['node', HERE / 'pairing_chain.mjs', args.web, str(https), cert, args.negative or '']
                 worker = multiprocessing.get_context('fork').Process(

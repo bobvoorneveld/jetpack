@@ -1,15 +1,35 @@
 // Count property tokens before accepting JSON.parse's result: it silently
 // overwrites duplicate (even escaped) keys. All accepted schemas are fixed.
-async function payload(response: Response) {
+export async function payload(response: Response, budget?: { remaining: number }) {
   if (
     !/^application\/json(?:\s*;|$)/i.test(
       response.headers.get("content-type") ?? "",
     )
   )
     throw Error();
-  const text = await response.text();
+  const text = budget ? await boundedText(response, budget) : await response.text();
   const data = JSON.parse(text);
   return { data, count: text.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length };
+}
+
+// Charge decoded body bytes, not a possibly absent or compressed Content-Length.
+async function boundedText(response: Response, budget: { remaining: number }) {
+  const reader = response.body?.getReader();
+  if (!reader) throw Error();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let text = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      budget.remaining -= value.byteLength;
+      if (budget.remaining < 0) throw Error();
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  }
 }
 
 export async function inventory(response: Response) {

@@ -2,6 +2,18 @@ import Foundation
 import Hummingbird
 import PostgresNIO
 
+func browserAccount(_ request: Request, auth: EmailAuth) -> (account: UUID, token: String)? {
+    let fields = request.headers
+    let site = fields[values: .init("Sec-Fetch-Site")!]
+    let origin = fields[values: .origin]
+    guard site.isEmpty || site == ["same-origin"],
+          origin == [auth.origin] || (request.method == .get && origin.isEmpty),
+          fields[values: .init("X-Jetpack-CSRF")!] == ["1"], fields[.authorization] == nil,
+          let token = sessionCookie(fields),
+          let account = fields[.init("X-Jetpack-Account")!].flatMap(UUID.init(uuidString:)) else { return nil }
+    return (account, token)
+}
+
 enum P4 {
     static func json(_ object: Any, _ status: HTTPResponse.Status = .ok) -> Response {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return unavailable }
@@ -112,13 +124,7 @@ func registerPairing(on router: Router<BasicRequestContext>, database: PostgresC
         } else if device != nil || action == .confirm || action == .create {
             user = nil
         } else {
-            guard site.isEmpty || site == ["same-origin"],
-              origin == [auth.origin] || (request.method == .get && origin.isEmpty),
-              fields[values: .init("X-Jetpack-CSRF")!] == ["1"], fields[.authorization] == nil,
-              let token = sessionCookie(fields),
-              let account = fields[.init("X-Jetpack-Account")!].flatMap(UUID.init(uuidString:)) else {
-                return P4.unauthorized
-            }
+            guard let (account, token) = browserAccount(request, auth: auth) else { return P4.unauthorized }
             user = (account, digest(token))
         }
         do {

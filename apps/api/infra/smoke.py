@@ -253,7 +253,7 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
             return
 
         if not any(os.environ.get(key) == '1' for key in ('JETPACK_P3_ONLY', 'JETPACK_P4_ONLY')):
-            exercise_upload(sql, running, request, token, API_PORT)
+            exercise_upload(sql, running, request, token, API_PORT, enabled)
             if os.environ.get('JETPACK_UPLOAD_ONLY') == '1':
                 return
             alice, bob = uuid.uuid4(), uuid.uuid4()

@@ -1,6 +1,6 @@
 # Staging release and restore runbook — issue #50
 
-Refs #50. **Draft for maintainer review; not deployment authorization.**
+Refs #50, #36, #66 and #91. **Draft for maintainer review; not deployment authorization.**
 
 ## Release boundary and stop conditions
 
@@ -10,15 +10,12 @@ credentials, existing databases or paid resources. A designated operator must
 approve the concrete target, backup, migration and rollback plan before execution.
 Do not paste credentials, cookie jars, database rows or raw logs into GitHub.
 
-**Only a synthetic demo is currently in scope.** The web implementation uses
-synthetic Missions and simulated pairing, not authoritative private Mission sync,
-a real device inventory or enrollment. Do not import real tracks, expose private
-map endpoints or announce production pairing. Work on owner-scoped storage,
-sync/rebuild, device permissions and real pairing remains in #20–22, #28–30, #36
-and #42. A restored foreign-key constraint is not proof of API account isolation.
-
-For a future hosted pairing candidate, also require §7. The rehearsal in §6
-covers 001–004 only; it is not evidence for migration 005 or the P4 gateway.
+Release the matching web, API and [staging gateway](../infra/staging/README.md)
+together. Use only synthetic accounts and recordings for acceptance. The dashboard
+reads the signed-in owner's finalized Missions; enrolled devices fetch a separate
+discovery snapshot. Neither a restored foreign key nor gateway admission proves
+API isolation. Require §7 for hosted pairing. The historical rehearsal in §6
+covers 001–004 only, not 005–008, gateway behavior or live staging.
 
 The rehearsal below used read-only, unpublished migration inputs from the
 `feat/35-api` worktree, whose HEAD was
@@ -38,14 +35,19 @@ Stop if any of the following is unresolved:
 - Session expiry/revocation does not clear private browser state, passkey recovery
   has not been verified on the same account UUID, or browser tests replace the API
   with mocked replies. Keep password recovery available.
-- There is no verified rollback-compatible previous release and fresh recoverable
-  backup, or the target migration history is uncertain.
+- The maintenance rollback in §5 is unvalidated or unapproved, migration history
+  is uncertain, or the approved recovery plan's backup requirements are unmet.
 - TLS, server-side data authorization or two-account acceptance fails. `/health`
   proves process liveness only; it is not database or authorization readiness.
 
 ## 1. Prepare immutable artifacts, without touching staging
 
-Use a clean checkout of the selected merged SHA. Record the SHA, migration
+Integrate and retest the selected merged SHA in the clean primary Mac checkout
+`~/Projects/Jetpack` before deployment. Never release from a temporary worktree.
+Preserve `apps/api/Sources/JetpackAPI/Grid.swift` as a relative symlink to
+[the shared JetGrid source](../apps/ios/Core/JetGrid/Grid.swift) from that SHA
+in every test and build context. An API-only source copy is insufficient.
+Record the SHA, migration
 checksums, dependency lockfiles, platform/toolchain and artifact hashes in a
 sanitized release record. Never mix web assets and API from different candidates.
 Use trusted tools/browsers and an isolated scratch root. Build owners coordinate
@@ -78,8 +80,7 @@ copying the executable alone is insufficient. Verify the trusted Python version
 and installed dependency set match the tested artifact. Do not mutate this venv
 under a running release. The service account needs read/execute, not write access,
 to the binary, verifier, Python and web assets. Do not place backups, certificates,
-configuration or `private/universe.json` in the public web root. Preserve the
-synthetic fixture outside that root for the authorized data handler.
+configuration or private data in the public web root. Package no demo map.
 
 ## 2. Database roles, verified TLS and migrations exactly once
 
@@ -111,13 +112,13 @@ A successful verify-full client connection alone does not establish that plainte
 connections are forbidden. Do not edit shared networking/pg_hba as part of this
 runbook without explicit approval.
 
-Before migration: restrict writers; take and verify an encrypted backup; record the
-current schema and previous release. Assign one operator. Inspect the migration
+Before migration: restrict writers; take and verify an encrypted backup (§5); record
+the current schema and release. Assign one operator. Inspect the migration
 history and checksums from the release record. These numbered scripts are **not
 idempotent** and no migration-history runner is currently supplied. Never blindly
 rerun them on every service start. Apply only scripts known to be unapplied, in
 order, using the migration role. Each script contains its own transaction; do not
-wrap all four in an extra `psql --single-transaction`. Record each successful
+wrap them in an extra `psql --single-transaction`. Record each successful
 filename/checksum and database target in the controlled release record. On a lost
 connection or ambiguous result, inspect schema/history before retrying; stop rather
 than inventing an applied state. Do not add a new ledger/migration framework here.
@@ -158,14 +159,17 @@ GRANT INSERT (credential_id, user_id, public_key, sign_count), UPDATE (sign_coun
   ON public.passkeys TO jetpack_api;
 ```
 
-These grants cover the current email/passkey adapter, not production pairing/sync.
+These examples cover only the 001–004 identity baseline. Verify 005 and its grants
+as in §7, then 006–008 and their incremental grants in the [API guide](../apps/api/README.md)
+before enabling device access and Mission sync. The two read features require no
+additional migration or grant. Preserve existing accounts, credentials and originals.
 Do not grant all-table writes to make a failing deployment work. Provision users
 and Argon2id temporary credentials separately using approved tooling; never put a
 plaintext password in SQL or logs. The app role can read all session/credential rows
 needed by this adapter: there is no per-user database login or demonstrated RLS.
 API query scoping and authorization require independent two-account tests.
 
-## 3. Same-origin service contract and protected synthetic data
+## 3. Same-origin service contract and private data
 
 Inject the approved database parameters and set `JETPACK_EMAIL_AUTH=1`,
 `JETPACK_AUTH_ORIGIN=https://staging.jetpack.bobvoorneveld.nl` (exact origin, no
@@ -177,31 +181,45 @@ be retried, not replayed. Keep the loopback API listener nonpublic.
 
 An authorized infrastructure operator must verify, not assume:
 
-- Trusted HTTPS terminates on the intended DNS origin; the Vue frontend, `/v1`
-  API and data handler use that same origin. Do not allow arbitrary origins or
+- Trusted HTTPS terminates on the intended DNS origin; the Vue frontend and `/v1`
+  API use that same origin. Do not allow arbitrary origins or
   broad CORS as a workaround. Secure cookies must remain Secure/HttpOnly/
   SameSite=Strict; host-bound cookies must not gain a Domain attribute.
 - Auth POSTs retain exact Origin checking and require `X-Jetpack-CSRF: 1`.
   No account tokens go into local/session storage, URLs or hardware. Check missing
   header, wrong origin, replay, expired challenges and revoked sessions fail closed.
-- `/universe.json` is **not a static public file**. A server-side gate checks the
-  live user session on every request, rejects guests/expired/revoked/device-token
-  principals, and serves only the fixed synthetic demo in this release. A `/v1/me`
-  request in frontend JavaScript is not this gate. Prevent SPA fallback from
-  returning HTTP 200 for forbidden JSON. Reject cache reuse; use `Cache-Control:
-  no-store` for identity/auth/data responses and no shared-cache exposure.
-- Backend outages cause protected data requests to fail closed, not bypass the
-  gate or replace failures with a public demo. Verify the exact data route directly
-  without executing JavaScript. Keep the fixture outside public assets.
+- [Mission reads](../apps/api/README.md#saved-missions-36-7): `GET /v1/missions`
+  and `GET /v1/missions/<UUID>` require a live user session cookie,
+  `X-Jetpack-Account` matching the UUID from `/v1/me` and `X-Jetpack-CSRF: 1`.
+  Reject Authorization and device sessions. Enforce ownership in the API.
+- [Device discoveries](../apps/api/README.md#device-discoveries-66-22):
+  `GET /v1/device/discoveries` requires a P3 `Authorization: Bearer <token>`
+  for a live enrollment with `syncDiscoveries`. Reject cookies, Origin,
+  Sec-Fetch-Site, account and CSRF headers. Return owner-scoped JPD1, not tracks.
+  Keep bearer-only `POST /v1/missions/append` and `POST /v1/missions/finalize`
+  separate from browser reads; verify upload authorization independently.
+- Allow only literal methods and paths, no query strings, aliases or trailing
+  slashes on these routes. Disable their access logs, caching and private response
+  spooling to disk. Require `Cache-Control: no-store` even on HTTPS errors.
+  Never substitute static data, the SPA or an empty success for an outage.
 - Proxy/public auth rate limits exist, and request bodies, passwords, cookies,
   codes and proofs are not logged. Rate-limit changes require infrastructure
   approval and are not implemented here.
 
-Only after isolated acceptance and explicit cutover approval may the operator
-switch the service/static routing to the new release using the established target's
-service mechanism. Its unit name, restart command and symlink layout are deliberately
-not guessed here. Write those exact reviewed operations into the release record
-before execution. Keep the previous artifact intact and record the served SHA.
+Before cutover, independently review, render and validate [gateway.conf.in](../infra/staging/gateway.conf.in)
+and [rollback.conf.in](../infra/staging/rollback.conf.in) separately as mutually
+exclusive HTTP-context includes. Stop on unresolved tokens, duplicate declarations
+or changes to other sites. Obtain explicit maintainer approval for replacing only
+the Jetpack staging site's two server blocks, its five zones and status-only log
+format, log path/retention, ownership/modes, rates/timeouts, shared nginx validation
+and reload window, including maintenance downtime and rollback reload. Separately
+approve API binary, service, environment and database changes. Merge is not approval.
+
+After §4 and cutover approval, only the authorized operator may install the reviewed
+site replacement, validate the combined nginx configuration and reload on success.
+Record the exact approved operations beforehand and the served SHA afterward.
+Repeat same-origin acceptance with synthetic accounts; confirm trusted TLS, IPv4
+and IPv6, ACME, redirects, safe logging and actual limits. On failure use §5.
 
 ## 4. Isolated acceptance matrix — required before exposure
 
@@ -215,9 +233,13 @@ mocked HTTP success replies are not integration evidence.
 | --- | --- |
 | Fresh DB; restart API | migrations/grants valid; both synthetic identities persist |
 | Login A and B in separate contexts | stable distinct UUIDs from `/v1/me`; no cross-account state |
-| Missing/expired/revoked/device session | `/v1/me` and data gate deny; rendered private state clears |
+| Missing/expired/revoked/device session | `/v1/me` and Mission reads deny; rendered private state clears |
 | Forced owner A parameters with B session | reads/writes deny rather than returning/mutating A's data |
-| Direct guest `/universe.json`, cache hit, backend outage | no fixture contents, no public/static fallback |
+| Retired paths listed in §5, guest and signed in | 404 with no-store; no fallback even during outage |
+| Finalize A's paused upload and retry | one index entry for A, segmented detail without pause bridges; B sees no entry and detail returns 404; stale account returns 401 |
+| Device discovery before and after finalize | exact empty then updated JPD1 for A, unchanged on retry; B isolated; revoked device denied |
+| Historical probe exclusion | exclude only the exact API-documented UUID, length and digest match from index, detail, discoveries and Galaxy; retain originals |
+| Backend failure after successful reads | no cached data or demo; do not replace a valid device map with an error |
 | Supported passkey browser | verified-session + password enrollment, logout, login, same UUID |
 | Wrong origin, missing CSRF, challenge expiry/replay | fail closed; no cookie/session issued |
 | Restart during pending ceremony | retry with new options; previous challenge unusable |
@@ -226,12 +248,21 @@ mocked HTTP success replies are not integration evidence.
 | Unsupported browser | password remains available; no unsafe WebAuthn fallback |
 | Database wrong hostname/CA | verified connection fails; service does not downgrade TLS |
 
-As long as owner-scoped map/device APIs do not exist, their cross-account API checks
-are **not implementable/passed**. That is a hard stop for real/private data release,
-not a reason to fabricate acceptance from shared synthetic fixtures. Hardware proof,
-mobile/physical passkeys and real recording remain separate manual acceptance.
+Require the isolated gateway suite including maintenance, the device chain and
+the browser chain described in the staging and API guides. Hardware, physical
+passkeys and real recording remain separate manual acceptance.
 
-## 5. Backup, rollback compatibility and recovery
+## 5. Maintenance rollback and separate database recovery
+
+Keep the previous site and artifact reference privately for comparison only.
+Never reinstall them: they may expose retired demo data. On failed acceptance,
+replace only the Jetpack include with the reviewed maintenance template, validate
+the combined configuration and reload only as authorized. Preserve HTTP ACME and
+the fixed-host HTTPS redirect. Verify HTTPS with and without a synthetic session:
+`/universe.json`, `/private/universe.json` and `/_session` return 404 with
+`Cache-Control: no-store`; `/` and `/v1/me` return 503. Site logging is off.
+Stay in maintenance until a corrected release is approved. Do not restart or
+revert the API or database as part of this gateway rollback.
 
 Real backup/cutover is not authorized by this rehearsal. The approved operator must
 choose private backup storage, encryption key recipient, retention and restore
@@ -258,14 +289,6 @@ management, PostGIS compatibility, retention policy or every deployment artifact
 Snapshot role definitions separately without password hashes and recreate reviewed
 grants. Do not assume PostgreSQL 16 rehearsal covers managed PostGIS (#51).
 
-Preferred code rollback: stop admitting traffic/writes, switch API and web together
-to the previous immutable tested artifact, retain the current database, re-run
-acceptance, and record both SHAs. First prove that the previous API tolerates the
-new schema and data. Migrations 001–004 create tables/add columns but that alone does
-not prove old-binary compatibility. No down-migration or old/new-binary compatibility
-execution was performed in this rehearsal. If incompatible, keep the service closed
-and escalate; never DROP columns/tables on a guess.
-
 A database restore is a separate, explicitly approved recovery, **not** a normal
 application rollback. It can discard post-backup writes and resurrect revoked
 sessions, old temporary credentials or passkey counters. Preserve the failed state,
@@ -273,13 +296,12 @@ stop writes, reconcile all post-backup account/security and Mission changes, and
 restore to a new target. Before reopening, revoke restored sessions and reconcile
 credential/passkey revocations and counters under a reviewed recovery plan; require
 fresh login and verified recovery. Never overwrite/delete original tracks or erase
-newer recordings to make a rollback pass. Roll back the routing only after acceptance
+newer recordings to make a rollback pass. Reopen only after approval and acceptance
 on the recovery target and preserve an audit trail without sensitive payloads.
 
 ## 6. Executed disposable restore rehearsal
 
-This documentation-only branch has no component test suite. No production behavior
-was changed; no test-first implementation claim is made. The actual rehearsal ran
+The original documentation-only rehearsal ran
 on 2026-12-25 using two **job-owned** `postgres:16` containers: no deployed database,
 no host ports, `--network none`, 0.5 CPU/256 MiB per container and tmpfs PGDATA.
 No existing container/volume was stopped or deleted and no paid resource was used.
@@ -391,7 +413,7 @@ blocks. Shell syntax validation is not execution of deployment commands.
 
 **Remaining acceptance:** real browser/API/gateway integration, actual staging TLS
 and network policy, encrypted retained-backup recovery, persistence across host
-restart, old/new-binary rollback compatibility, real application-role login,
+restart, maintenance rollback, real application-role login,
 owner-scoped private APIs and maintainer approval. Disposable tmpfs restore success
 alone does not complete #50 and does not authorize staging or private-data exposure.
 
@@ -451,5 +473,4 @@ rewrites, device deletion, user provisioning and DDL still fail.
   secrets; require one shared budget, `429` and `Retry-After`.
 - Exercise explicit approval, device confirmation, enrollment receipt, inventory,
   cross-account denial and revocation including linked sessions. On failure keep
-  traffic closed; roll back gateway, API and web together only after proving
-  compatibility with 005. Do not drop pairing data or resurrect revoked devices.
+  traffic closed using §5. Do not drop pairing data or resurrect revoked devices.

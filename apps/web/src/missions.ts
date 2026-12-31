@@ -1,41 +1,162 @@
-import type { Mission, Point } from "./grid";
+import { payload } from "./pairing";
 
-// The current API supplies local axial synthetic tracks, not GPS coordinates.
-// Never let an untyped response reach grid() or the Mission/device controls.
-export function parseMissions(value: unknown): Mission[] {
-  if (!Array.isArray(value) || value.length > 1000) throw new Error("Invalid Missions");
-  // Bound both grid's segment sampler and largest()'s rectangular flood fill.
-  // These are prototype rendering budgets, not geographic/account limits.
-  let samples = 0;
-  let minQ = Infinity, maxQ = -Infinity, minR = Infinity, maxR = -Infinity;
-  return value.map((mission: unknown) => {
-    if (!mission || typeof mission !== "object" ||
-        !("name" in mission) || typeof mission.name !== "string" ||
-        !("device" in mission) || typeof mission.device !== "string" ||
-        !("track" in mission) || !Array.isArray(mission.track) || mission.track.length > 5000) {
-      throw new Error("Invalid Mission");
+export type Mission = {
+  id: string;
+  label: string;
+  duration: string;
+  fixCount: number;
+  segments: number[][][];
+};
+
+function uuid(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)
+  )
+    throw Error();
+  return value.toLowerCase();
+}
+function natural(value: unknown) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+    throw Error();
+  return value;
+}
+
+function startLabel(ms: unknown) {
+  // JSON rounds Int64.max to 2 ** 63. All representable Dates are safe integers.
+  if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 2 ** 63)
+    throw Error();
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) return "Start time unavailable";
+  return `${date.toISOString().split(".")[0].replace("T", " ")} UTC`;
+}
+
+export async function loadMissions(
+  accountId: string,
+  lifetime: AbortSignal,
+  invalidate: () => void,
+  pacing: { nextStart: number },
+): Promise<Mission[]> {
+  const owner = uuid(accountId);
+  const budget = { remaining: 16 * 1024 * 1024 };
+  const batch = new AbortController();
+  const signal = AbortSignal.any([lifetime, batch.signal]);
+  // One start queue for the index, details and retries. Leave headroom for
+  // /me and Devices on the gateway's shared 20 requests/second allowance.
+  let queue = Promise.resolve();
+  async function slot() {
+    signal.throwIfAborted();
+    while (pacing.nextStart > performance.now()) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener("abort", cancel);
+          resolve();
+        }, Math.ceil(pacing.nextStart - performance.now()));
+        function cancel() {
+          clearTimeout(timer);
+          reject(signal.reason);
+        }
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+      signal.throwIfAborted();
     }
-    let previous: Point | undefined;
-    const track = mission.track.map((point: unknown): Point => {
-      if (!Array.isArray(point) || point.length !== 2 ||
-          !point.every((coordinate) => typeof coordinate === "number" && Number.isFinite(coordinate) && Math.abs(coordinate) <= 1_000_000)) {
-        throw new Error("Invalid track point");
+    pacing.nextStart = performance.now() + 70;
+  }
+  async function get(suffix = "") {
+    for (let attempt = 0; ; attempt++) {
+      await (queue = queue.then(slot));
+      let timer: number | undefined;
+      const deadline = new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => {
+          batch.abort();
+          reject(signal.reason);
+        }, 15000);
+      });
+      try {
+        const result = await Promise.race([read(suffix, attempt), deadline]);
+        if (result) return result;
+      } finally {
+        clearTimeout(timer);
       }
-      const current: Point = [point[0], point[1]];
-      const [q, r] = current;
-      const [a, b] = previous ?? current;
-      samples += Math.max(1, Math.ceil(Math.max(Math.abs(q - a), Math.abs(r - b)))) + 1;
-      minQ = Math.min(minQ, q);
-      maxQ = Math.max(maxQ, q);
-      minR = Math.min(minR, r);
-      maxR = Math.max(maxR, r);
-      // Include rounding, candidate neighbors and the flood-fill border.
-      const area = (Math.ceil(maxQ) - Math.floor(minQ) + 5) *
-        (Math.ceil(maxR) - Math.floor(minR) + 5);
-      if (samples > 10_000 || area > 65_536) throw new Error("Invalid track extent");
-      previous = current;
-      return current;
+    }
+  }
+  async function read(suffix: string, attempt: number) {
+    signal.throwIfAborted();
+    const response = await fetch(`/v1/missions${suffix}`, {
+      signal,
+      mode: "same-origin",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: { "X-Jetpack-CSRF": "1", "X-Jetpack-Account": accountId },
     });
-    return { name: mission.name, device: mission.device, track };
+    signal.throwIfAborted();
+    if (response.status === 429 && attempt < 2) {
+      void response.body?.cancel().catch(() => {});
+      const hint = response.headers.get("Retry-After");
+      const delay = !hint ? 0 : /^\d+$/.test(hint)
+        ? Number(hint) * 1000 : Date.parse(hint) - Date.now();
+      if (delay > 60000) throw Error();
+      pacing.nextStart = Math.max(pacing.nextStart, performance.now() + Math.max(1000 * 2 ** attempt, delay || 0));
+      return;
+    }
+    if (response.status === 401) invalidate();
+    if (response.status !== 200) throw Error();
+    const result = await payload(response, budget);
+    signal.throwIfAborted();
+    if (uuid(result.data.accountId) !== owner) throw Error();
+    return result;
+  }
+  const { data, count } = await get();
+  const entries: unknown = data.missions;
+  if (!Array.isArray(entries) || count !== 2 + 4 * entries.length)
+    throw Error();
+  const seen = new Set<string>();
+  const summaries = entries.map((entry, i) => {
+    const id = uuid(entry.id);
+    if (seen.has(id)) throw Error();
+    seen.add(id);
+    const seconds = Math.floor(natural(entry.durationMs) / 1000);
+    return {
+      id,
+      label: `Mission ${i + 1} · ${startLabel(entry.startUtcMs)}`,
+      duration: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
+      fixCount: natural(entry.fixCount),
+    };
   });
+  const missions: Mission[] = [];
+  async function detail(index: number) {
+    const summary = summaries[index];
+    const { data, count } = await get(`/${summary.id}`);
+    const segments: unknown = data.segments;
+    if (count !== 3 || uuid(data.id) !== summary.id || !Array.isArray(segments))
+      throw Error();
+    let fixes = 0;
+    for (const segment of segments) {
+      if (!Array.isArray(segment) || !segment.length) throw Error();
+      for (const point of segment) {
+        if (
+          !Array.isArray(point) ||
+          point.length !== 2 ||
+          !point.every(Number.isFinite) ||
+          Math.abs(point[0]) > 180 ||
+          Math.abs(point[1]) > 90
+        )
+          throw Error();
+        fixes++;
+      }
+    }
+    if (fixes !== summary.fixCount) throw Error();
+    missions[index] = { ...summary, segments };
+  }
+  let next = 0;
+  async function worker() {
+    while (next < summaries.length) await detail(next++);
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, summaries.length) }, worker));
+    return missions;
+  } finally {
+    batch.abort();
+  }
 }

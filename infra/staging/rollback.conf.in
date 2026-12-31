@@ -1,0 +1,29 @@
+# HTTP-context maintenance replacement for the entire Jetpack include.
+# No public build, private fixture or API upstream is needed.
+server {
+    listen @HTTP_LISTEN@;
+    @HTTP_IPV6_LISTEN@
+    server_name @SERVER_NAME@;
+    access_log off;
+    error_log /dev/null;
+    location ^~ /.well-known/acme-challenge/ { root @ACME_ROOT@; }
+    location / { return 301 https://@SERVER_NAME@$request_uri; }
+}
+server {
+    listen @HTTPS_LISTEN@ ssl;
+    @HTTPS_IPV6_LISTEN@
+    server_name @SERVER_NAME@;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_certificate @CERTIFICATE@;
+    ssl_certificate_key @CERTIFICATE_KEY@;
+    access_log off;
+    error_log /dev/null;
+    add_header Cache-Control no-store always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Security-Policy "default-src 'none'; frame-ancestors 'none'" always;
+    location = /universe.json { return 404; }
+    location = /private/universe.json { return 404; }
+    location = /_session { return 404; }
+    location / { return 503; }
+}

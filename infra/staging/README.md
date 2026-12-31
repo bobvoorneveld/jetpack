@@ -1,6 +1,6 @@
 # Jetpack staging gateway proposal — not deployed
 
-Refs #50, #28 and #29. Pairing proposal base: `97d0998`. Original PR #57 context base: `0a3da443cece014dece0c506660d387b1870f8b2`.
+Refs #36, #50, #28 and #29. Pairing proposal base: `97d0998`. Original PR #57 context base: `0a3da443cece014dece0c506660d387b1870f8b2`.
 This directory changes no application code. It is an independently reviewable
 HTTP-context nginx include and a synthetic, actual-nginx routing/security harness.
 No deployment, service restart, shared nginx validation, database access, secret
@@ -17,23 +17,18 @@ another vhost, shared trust/real-IP policy, service, environment or database.
 Do not add another active copy of the old server blocks or zone declarations.
 
 The template deliberately supports only the present single-file web build:
-`/`, `/index.html`, `/universe.json`, `/v1/me`, password login/logout/change-password,
+`/`, `/index.html`, `/v1/me`, password login/logout/change-password,
 the four passkey registration/login options/verify routes, and the explicit
-pairing, device authentication, inventory and Mission upload routes below. Unknown paths,
+pairing, device authentication, inventory, discovery, Mission read and upload routes below. Unknown paths,
 including public `/health`, remain 404. Passkey and password actions require POST;
-identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
+identity reads permit GET/HEAD. Mission reads require GET. There is no catch-all API proxy.
 
 - Passkey **verify** requests: 32 KiB maximum; password and options: 4 KiB.
   These are transport byte limits, not JSON/schema validation; the API still
   validates content type, origin, ceremony, password and credentials.
-- `/universe.json` aliases a **synthetic-only** file outside the public root.
-  Each request uses internal `auth_request /_session` to `/v1/me`, forwards the
-  browser cookie, removes bearer Authorization, and sends no request body.
-  Existing browser routes remove Authorization; the new routes reject mixed
-  credentials instead. Browser routes do not accept bearer-only access. No JWT/local cookie
-  parsing or authentication is implemented in nginx.
-- Private reads fail closed on 401/403 or upstream failure. Auth-request upstream
-  outage returns 500; direct API outage returns 502. No stale fixture fallback.
+- `/universe.json` and its former `/_session` helper are not routed. Even authenticated
+  clients get 404. There is no fixture fallback on API failure. Existing identity
+  and password routes still strip Authorization. No cookie validation in nginx.
 - HTTPS responses, including errors, get `Cache-Control: no-store`; proxy caching
   and store are off, upstream cache/validator headers are hidden, static ETag,
   Last-Modified and conditional validation are disabled. The pre-existing CSP,
@@ -90,7 +85,7 @@ the shared invalid-device budget returns 429 with `Retry-After`.
   As with P4, nginx header variables cannot reliably distinguish absent from
   empty fields or detect all duplicates. These two routes preserve empty
   Authorization fields for rejection by the API instead of using the P4 map.
-  After building the API, use its smoke virtual environment with nginx and
+  After building the API and web app (see Saved Missions below), use the API smoke virtual environment with nginx and
   Docker (cached postgres:16) on Linux. Run `python3 -B infra/staging/device_chain.py`
   from the repository root to verify both empty-header denials, a valid
   exchange and a rejected replay through local HTTPS with a synthetic binding.
@@ -109,6 +104,46 @@ the shared invalid-device budget returns 429 with `Retry-After`.
   Origin as applicable, duplicate and malformed inputs, live session and account
   binding, canonical device secret and proof, ownership and P4 rolling budgets.
   The synthetic backend only echoes requests; it proves none of these checks.
+
+## Saved Missions (#36, #7)
+
+Proxy only literal `GET /v1/missions` and `GET /v1/missions/<UUID>` to the
+[owner API](../../apps/api/README.md#saved-missions-36-7). No query strings,
+encoded aliases or trailing slashes. Require the inventory cookie/account/CSRF
+combination. Preserve headers for the API to reject mixed or stale credentials;
+these are not pairing attempts. Disable access logs for these locations, including
+errors. Do not enable proxy caching or private response spooling to disk.
+
+Run from the repository root on Linux with the [API smoke environment](../../apps/api/README.md),
+the [web toolchain](../../apps/web/README.md), OpenSSL, nginx, Docker with cached
+`postgres:16` and a private writable `TMPDIR`. Build both components from the same
+revision before testing; the chain reuses the debug executable and single-file web build.
+
+```sh
+(cd apps/api && swift build -j 2)
+(cd apps/web && npm ci && npm run build)
+python3 -B infra/staging/device_chain.py
+```
+
+This disposable loopback test uses a synthetic enrolled device and a finalized
+non-probe recording. It checks append, retry, incorrect digest, successful finalize,
+owner-only reads, stale account and device denial, and the blocked legacy route.
+Isolated Chromium signs in through the built dashboard over certificate-pinned
+HTTPS to nginx, Swift and TLS PostgreSQL. No routes are mocked. On login and reload,
+the browser's index and detail must match independent owner reads. The test selects
+the dated Mission, checks both layers and two separate polylines (five and two fixes),
+then logs out and verifies an empty second account in the same browser. It rejects
+fixture requests and checks the owner's stored bytes against the finalize digest.
+This does not test a deployed service, public certificate or physical device.
+
+## Device discoveries (#66, #22)
+
+Only literal `GET /v1/device/discoveries` with a P3 bearer. Reject aliases, queries,
+other methods and mixed browser headers. Pass the original bearer to the
+[API](../../apps/api/README.md#device-discoveries-66-22) for device authorization.
+Share upload admission limits, disable access logging and disk buffering of the
+private response, and never cache it. The device chain above checks exact empty
+and finalized JPD1 bytes, unchanged retries and denial after device revocation.
 
 ## Mission upload proposal (#21)
 
@@ -150,21 +185,18 @@ is a test double, not the Swift service or evidence of durable storage.
 | `CERTIFICATE_KEY` | `/etc/letsencrypt/live/staging.jetpack.bobvoorneveld.nl/privkey.pem` |
 | `PUBLIC_ROOT` | `/var/www/jetpack-staging/site` |
 | `ACME_ROOT` | `/var/www/jetpack-staging/acme` |
-| `PRIVATE_FIXTURE` | `/var/lib/jetpack-staging/synthetic/universe.json` (new synthetic file only) |
 | `BACKEND` | `127.0.0.1:18080` |
 | `ACCESS_LOG` | `/var/log/nginx/jetpack-staging-safe.access.log` (new status-only file) |
 
 Certificate *path strings* are preserved, not certificate/private-key contents.
 HTTP ACME handling and the fixed-host HTTPS redirect are preserved. Deployment
 must retain both IPv4 and IPv6 listeners; the isolated harness tests IPv4 only.
-The fixture must be a regular, non-symlink synthetic file readable by the nginx
-worker, in a directory not writable by that worker. The public directory must
-contain no private fixture copy or symlink; do not copy private map data there.
+Do not copy private map data or fixture files into the public directory.
 No install/render script is included: prevent accidental privileged execution.
 
 ## Reproduce the isolated tests
 
-Prerequisites: existing nginx with HTTP SSL/auth_request/limit_req/limit_conn,
+Prerequisites: existing nginx with HTTP SSL/limit_req/limit_conn,
 OpenSSL CLI, Python standard library, and a user-writable stable scratch root.
 No Python packages, Docker, copied toolchains, root or sudo are needed.
 
@@ -173,14 +205,15 @@ From the worktree root:
 ```sh
 python3 -B infra/staging/test_gateway.py --mode baseline Gateway.test_01_passkey_routes
 # Expected RED: four 404 != 200 failures, not an infrastructure setup error.
+python3 -B infra/staging/test_gateway.py Rollback.test_retired_fixture_stays_blocked
 python3 -B infra/staging/test_gateway.py
-# Expected GREEN: 16 tests including pairing, device authentication and inventory.
+# Expected GREEN: 26 tests including pairing, inventory, discoveries, Mission reads, uploads and rollback.
 git diff --check
 ```
 
 The harness starts a threaded synthetic HTTP backend on a kernel-selected
 loopback port, generates one-use localhost TLS material inside its own 0700
-scratch directory, renders **the actual candidate template**, runs
+scratch directory and renders each template separately. For each one it runs
 `nginx -p <owned-directory>/ -c <owned-directory>/nginx.conf -t`, then starts
 that exact config with `daemon off; master_process off` on two high loopback
 ports. It never signals or reloads the system nginx master. Cleanup terminates
@@ -194,6 +227,12 @@ so nothing is written there. It does not support `-e`; the parsed private config
 uses `/dev/null` for error logging and an owned access-log path. No privilege
 escalation was used. Port allocation has the usual bind-close/start race;
 startup failure is reported rather than silently falling back to a live port.
+
+For a separate pairing preflight check, run `python3 -B infra/staging/test_pairing_chain.py`
+with Python 3.11 or newer. It hashes synthetic inputs without Git history or a
+private map fixture and stops before Docker. It does not run the browser chain.
+The full pairing harness supports `--negative` with `poll`, `fingerprint`,
+`invitation`, `owner` or `timeout`.
 
 ## Execution evidence and provenance
 
@@ -242,32 +281,39 @@ unsupported directives. No live configuration was changed to accommodate tests.
 
 ## Approval-gated change and rollback plan — not executed
 
-1. Coordinator independently reviews the exact four files, content hashes and
+1. Coordinator independently reviews both templates, harness, content hashes and
    final test output. Reconcile against the eventual PR #57 release and rerun
    this suite after any edits. Publication/CI and security merge gates are
    separate from permission to change infrastructure.
 2. Obtain explicit maintainer approval for the exact Jetpack site replacement,
-   new synthetic fixture path, status-only log path/retention, filesystem
+   status-only log path/retention, filesystem
    ownership/modes, timeout/rate policy and reload window. Separately approve
    any API binary/service/env/database changes; none are included here.
-3. Within approved scope only, retain the previous site configuration and public
-   artifact reference privately for rollback. Render all slots into an inactive
-   candidate; confirm no tokens remain, duplicate server/zone declarations or
-   changes to other vhosts. Provision only the approved synthetic fixture outside
-   public root. Do not inspect credentials to render these known path slots.
+3. Keep the previous site and artifact reference privately for comparison only.
+   **Never restore them verbatim:** an older site can serve the retired fixture
+   to a signed-in user. Before cutover, render and validate `gateway.conf.in`
+   and `rollback.conf.in` separately as mutually exclusive Jetpack includes.
+   The maintenance rollback uses only the listener, server name, certificate
+   path and ACME slots above. It disables site logging and takes the app and API
+   offline at the gateway. Obtain approval for this downtime and rollback reload
+   too. Stop if either configuration is unvalidated, has unresolved tokens,
+   duplicates declarations or changes other vhosts. Do not inspect credentials.
 4. A separately authorized operator validates the combined live nginx config,
    installs only this site's reviewed replacement and reloads nginx. This task
    does **not** authorize shared `nginx -t/-T`, installation or reload.
 5. Perform same-origin real browser/API/database acceptance with synthetic
    accounts: password fallback, enrollment, logout and old-cookie rejection,
    passkey login/reload, identity stability, cookie attributes, origin checks,
-   unauthorized/device fixture denial, no-cache and actual gateway limits.
+   unauthorized/device track denial, no-cache and actual gateway limits.
    Confirm TLS, IPv6, ACME and safe logging on the deployed host. The isolated
    self-signed harness does not establish trusted live TLS or full-chain auth.
-6. On failed gateway acceptance, restore only the saved site config and reload
-   after authorized validation; recheck fail-closed access. Keep the synthetic
-   fixture outside the root. Do not restore an unsafe public fixture or roll
-   back/restart the API/database implicitly. Database recovery and release
+6. On failed gateway acceptance, replace only the Jetpack include with the
+   reviewed maintenance rollback, validate the combined configuration and
+   reload only as authorized. Verify HTTP ACME and redirect; over HTTPS expect
+   404 with `no-store` for `/universe.json`, `/private/universe.json` and
+   `/_session` with and without a synthetic session, and 503 for `/` and
+   `/v1/me`. Stay in maintenance until a corrected release is approved.
+   Do not restore a fixture or restart or revert the API/database. Recovery and release
    binary rollback compatibility remain separate approved runbook work.
 
 This proposal establishes no API/E2E/live-staging, private-account isolation,

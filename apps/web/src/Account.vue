@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, nextTick, onMounted, onUnmounted } from "vue";
-const emit = defineEmits<{ session: [active: boolean] }>();
+const emit = defineEmits<{ session: [active: boolean]; suspend: []; verified: [] }>();
 const signedIn = ref(false);
 const busy = ref(false);
 const error = ref("");
@@ -38,6 +38,9 @@ function clearSession() {
   added.value = false;
   close();
   emit("session", false);
+  void nextTick(() => {
+    if (!signedIn.value) delete document.documentElement.dataset.checkingOwner;
+  });
 }
 async function restore(lifetime?: AbortSignal) {
   // Inventory and pairing may verify concurrently. Only a new session
@@ -53,6 +56,13 @@ async function restore(lifetime?: AbortSignal) {
     ? AbortSignal.any([lifetime, account.signal, check.signal])
     : check.signal;
   if (checkingInitialSession) busy.value = true;
+  // Account-bound operations have their own deadlines. A foreground check
+  // must fail closed even if an outstanding fetch never settles on abort.
+  const timer = lifetime ? undefined : window.setTimeout(() => {
+    if (signal.aborted) return;
+    clearSession();
+    error.value = "Could not check your session.";
+  }, 10000);
   try {
     const response = await fetch("/v1/me", {
       signal,
@@ -70,12 +80,20 @@ async function restore(lifetime?: AbortSignal) {
     signal.throwIfAborted();
     if (!data || typeof data !== "object" || !("id" in data) ||
         typeof data.id !== "string" || !data.id) throw new Error();
-    if (accountId !== undefined && accountId !== data.id) clearSession();
+    if (accountId !== undefined && accountId.toLowerCase() !== data.id.toLowerCase()) clearSession();
     accountId = data.id;
     error.value = "";
     if (!signedIn.value) {
       signedIn.value = true;
       emit("session", true);
+    }
+    if (!lifetime) {
+      // Flush the old owner's DOM (including top-layer dialogs) first.
+      await nextTick();
+      if (sessionCheck === check && document.visibilityState === "visible") {
+        emit("verified");
+        delete document.documentElement.dataset.checkingOwner;
+      }
     }
     return true;
   } catch {
@@ -83,6 +101,7 @@ async function restore(lifetime?: AbortSignal) {
     clearSession();
     error.value = "Could not check your session.";
   } finally {
+    clearTimeout(timer);
     if (sessionCheck === check) {
       sessionCheck = undefined;
       if (checkingInitialSession) busy.value = false;
@@ -93,7 +112,7 @@ async function restore(lifetime?: AbortSignal) {
 // Do not start account-bound work with a cookie replaced in another tab.
 async function verify(lifetime: AbortSignal) {
   const { signal } = account;
-  if (!signedIn.value || !(await restore(lifetime))) throw Error();
+  if (!signedIn.value || sessionCheck || !(await restore(lifetime))) throw Error();
   signal.throwIfAborted();
   return binding();
 }
@@ -102,7 +121,18 @@ function binding() {
   return { signal: account.signal, id: accountId };
 }
 defineExpose({ verify, binding, invalidate: clearSession });
+function maskOwner() {
+  // A reactive update alone would leave the previous DOM visible until flush.
+  if (signedIn.value) {
+    document.documentElement.dataset.checkingOwner = "";
+    emit("suspend");
+  }
+}
+function resume(event: PageTransitionEvent) {
+  if (event.persisted) recheck();
+}
 function recheck() {
+  maskOwner();
   // Authenticator/password-manager focus can return before a guest's login
   // completes. There is no old signed-in session to invalidate in that case.
   if (document.visibilityState === "visible" &&
@@ -111,6 +141,8 @@ function recheck() {
 onMounted(() => {
   void restore();
   window.addEventListener("focus", recheck);
+  window.addEventListener("pagehide", maskOwner);
+  window.addEventListener("pageshow", resume);
   document.addEventListener("visibilitychange", recheck);
 });
 onUnmounted(() => {
@@ -118,6 +150,8 @@ onUnmounted(() => {
   sessionCheck?.abort();
   pending.value?.abort();
   window.removeEventListener("focus", recheck);
+  window.removeEventListener("pagehide", maskOwner);
+  window.removeEventListener("pageshow", resume);
   document.removeEventListener("visibilitychange", recheck);
 });
 const supportsPasskeys =

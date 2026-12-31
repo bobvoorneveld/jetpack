@@ -56,8 +56,6 @@ class Backend(http.server.BaseHTTPRequestHandler):
         if self.path == '/v1/me':
             status = 200 if (cookie in ('session=synthetic-valid', 'session=synthetic-slow') or
                              self.headers.get('Authorization') == 'Bearer synthetic-valid') else 401
-            if cookie == 'session=synthetic-forbidden':
-                status = 403
         packet = json.dumps({'path': self.path, 'length': len(body), 'method': self.command,
                              'real': self.headers.get_all('X-Real-IP'),
                              'forwarded': self.headers.get_all('X-Forwarded-For'),
@@ -84,7 +82,11 @@ class Backend(http.server.BaseHTTPRequestHandler):
             pass
 
 
-class Gateway(unittest.TestCase):
+class LocalNginx(unittest.TestCase):
+    @classmethod
+    def template(cls):
+        return (HERE / ('baseline.conf.in' if MODE == 'baseline' else 'gateway.conf.in')).read_text()
+
     @classmethod
     def setUpClass(cls):
         cls.root = Path(tempfile.mkdtemp(prefix='jetpack-gateway-', dir=os.environ['TMPDIR']))
@@ -107,13 +109,12 @@ class Gateway(unittest.TestCase):
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
                         '-subj', '/CN=localhost', '-keyout', str(cls.root / 'key.pem'),
                         '-out', str(cls.root / 'cert.pem')], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        template = HERE / ('baseline.conf.in' if MODE == 'baseline' else 'gateway.conf.in')
-        text = template.read_text()
+        text = cls.template()
         values = {'HTTP_LISTEN': f'127.0.0.1:{cls.http}', 'HTTPS_LISTEN': f'127.0.0.1:{cls.https}',
                   'HTTP_IPV6_LISTEN': '', 'HTTPS_IPV6_LISTEN': '',
                   'SERVER_NAME': 'localhost', 'CERTIFICATE': str(cls.root / 'cert.pem'),
                   'CERTIFICATE_KEY': str(cls.root / 'key.pem'), 'PUBLIC_ROOT': str(cls.root / 'public'),
-                  'PRIVATE_FIXTURE': str(cls.root / 'private/universe.json'), 'ACME_ROOT': str(cls.root / 'acme'),
+                  'ACME_ROOT': str(cls.root / 'acme'),
                   'BACKEND': f'127.0.0.1:{cls.backend.server_port}', 'ACCESS_LOG': str(cls.root / 'access.log')}
         for key, value in values.items():
             text = text.replace('@' + key + '@', value)
@@ -157,6 +158,30 @@ class Gateway(unittest.TestCase):
         finally:
             conn.close()
 
+
+class Rollback(LocalNginx):
+    @classmethod
+    def template(cls):
+        return (HERE / 'rollback.conf.in').read_text()
+
+    def test_retired_fixture_stays_blocked(self):
+        self.backend.capture = []
+        for path in ('/universe.json', '/private/universe.json', '/_session'):
+            for headers in ({'Cookie': 'session=synthetic-valid'}, {}):
+                with self.subTest(path=path, authenticated=bool(headers)):
+                    status, received, body = self.request('GET', path, headers=headers)
+                    self.assertEqual(status, 404)
+                    self.assertNotIn(b'synthetic-private-fixture', body)
+                    self.assertEqual(received.get('Cache-Control'), 'no-store')
+        for path in ('/', '/v1/me'):
+            self.assertEqual(self.request('GET', path)[0], 503)
+        self.assertEqual(self.backend.capture, [])
+        status, _, body = self.request('GET', '/.well-known/acme-challenge/synthetic', plain=True)
+        self.assertEqual((status, body), (200, b'synthetic-acme'))
+        self.assertEqual(self.request('GET', '/', plain=True)[0], 301)
+
+
+class Gateway(LocalNginx):
     def test_01_passkey_routes(self):
         for route in ('register/options', 'register/verify', 'login/options', 'login/verify'):
             with self.subTest(route=route):
@@ -176,19 +201,12 @@ class Gateway(unittest.TestCase):
             self.assertEqual(json.loads(body)['length'], 4096)
             self.assertEqual(self.request('POST', '/v1/auth/' + route, 'x' * 4097)[0], 413)
 
-    def test_03_cookie_gate(self):
-        status, _, body = self.request('GET', '/universe.json', headers={'Cookie': 'session=synthetic-valid'})
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {'synthetic-private-fixture': True})
-        for cookie in ('', 'session=synthetic-revoked', 'session=synthetic-device', 'session=synthetic-expired'):
-            with self.subTest(cookie=cookie):
-                status, _, body = self.request('GET', '/universe.json', headers={
-                    'Cookie': cookie, 'Authorization': 'Bearer synthetic-valid'})
-                self.assertEqual(status, 401)
+    def test_03_retired_fixture(self):
+        for path in ('/universe.json', '/private/universe.json', '/_session'):
+            for headers in ({}, {'Cookie': 'session=synthetic-valid'}, self.user):
+                status, _, body = self.request('GET', path, headers=headers)
+                self.assertEqual(status, 404)
                 self.assertNotIn(b'synthetic-private-fixture', body)
-        self.assertEqual(self.request('GET', '/_session')[0], 404)
-        self.assertEqual(self.request('GET', '/universe.json', headers={'Cookie': 'session=synthetic-forbidden'})[0], 403)
-        self.assertEqual(self.request('GET', '/private/universe.json')[0], 404)
         status, _, body = self.request('GET', '/v1/me', headers={'Cookie': 'session=synthetic-valid',
                                                                'Authorization': 'Bearer synthetic-sentinel'})
         self.assertEqual(status, 200)
@@ -208,7 +226,7 @@ class Gateway(unittest.TestCase):
             self.assertEqual(received.get('X-Content-Type-Options'), 'nosniff')
             self.assertEqual(received.get('X-Robots-Tag'), 'noindex, nofollow')
             self.assertIn("frame-ancestors 'none'", received.get('Content-Security-Policy', ''))
-            if path == '/universe.json' and headers:
+            if path == '/':
                 self.assertNotIn('ETag', received)
                 self.assertNotIn('Last-Modified', received)
                 self.assertEqual(self.request('GET', path, headers={**headers, 'If-None-Match': '*',
@@ -231,7 +249,7 @@ class Gateway(unittest.TestCase):
             self.assertEqual(self.request('GET', path)[0], 404, path)
         for path in (PASSKEY + 'login/options', PASSKEY + 'login/verify', '/v1/auth/login'):
             self.assertEqual(self.request('GET', path)[0], 405)
-        self.assertEqual(self.request('POST', '/universe.json')[0], 405)
+        self.assertEqual(self.request('POST', '/universe.json')[0], 404)
         self.assertEqual(self.request('POST', '/v1/me')[0], 405)
         status, headers, _ = self.request('GET', '/example?q=synthetic', plain=True)
         self.assertEqual(status, 301)
@@ -385,6 +403,59 @@ class Gateway(unittest.TestCase):
     upload = {'Authorization': 'Bearer ' + '+/' + 'A' * 41,
               'Content-Type': 'application/octet-stream',
               'X-Jetpack-Mission': 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}
+
+    def test_05_discoveries(self):
+        path = '/v1/device/discoveries'
+        auth = {'Authorization': self.upload['Authorization']}
+        log = self.root / 'access.log'
+        before = log.read_bytes()
+        status, headers, body = self.request('GET', path, headers=auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        packet = json.loads(body)
+        self.assertEqual(packet['authorization'], auth['Authorization'])
+        self.assertEqual(packet['path'], path)
+        self.assertEqual(packet['real'], ['127.0.0.1'])
+        for fields in ({}, self.user, self.device, {'Authorization': 'Bearer short'},
+                       *(auth | {key: 'x'} for key in ('Cookie', 'Origin', 'Sec-Fetch-Site',
+                                                       'X-Jetpack-Account', 'X-Jetpack-CSRF'))):
+            self.assertEqual(self.request('GET', path, headers=fields)[0], 401)
+        for method in ('POST', 'HEAD', 'DELETE'):
+            self.assertEqual(self.request(method, path, headers=auth)[0], 405)
+        for target in (path + '?x', '/v1/device/%64iscoveries', '/v1/device//discoveries'):
+            self.assertEqual(self.request('GET', target, headers=auth)[0], 404)
+        self.assertEqual(log.read_bytes(), before)
+        self.assertEqual(self.request('GET', path + '/', headers=auth)[0], 404)
+
+    def test_05_mission_no_disk_buffer(self):
+        config = (self.root / 'nginx.conf').read_text()
+        location = config.split('location ~ "^/v1/missions(', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('proxy_max_temp_file_size 0;', location)
+
+    def test_05_mission_reads(self):
+        log = self.root / 'access.log'
+        before = log.read_bytes()
+        for path in ('/v1/missions', '/v1/missions/abcdefab-1234-4234-8234-123456789ABC'):
+            with self.subTest(path=path):
+                status, headers, body = self.request('GET', path, headers=self.user)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers.get('Cache-Control'), 'no-store')
+                packet = json.loads(body)
+                self.assertEqual(packet['path'], path)
+                self.assertEqual(packet['cookie'], self.user['Cookie'])
+                self.assertEqual(packet['account'], self.user['X-Jetpack-Account'])
+                self.assertEqual(packet['csrf'], '1')
+                self.assertEqual(packet['real'], ['127.0.0.1'])
+                self.assertEqual(self.request('HEAD', path, headers=self.user)[0], 405)
+                self.assertEqual(self.request('POST', path, headers=self.user)[0], 405)
+                for invalid in ({}, self.device, {**self.user, 'Authorization': 'Bearer synthetic'},
+                                {**self.user, 'X-Jetpack-CSRF': '0'}, {**self.user, 'X-Jetpack-Account': ''}):
+                    self.assertEqual(self.request('GET', path, headers=invalid)[0], 401)
+                self.assertEqual(self.request('GET', path + '?x', headers=self.user)[0], 404)
+        self.assertEqual(log.read_bytes(), before)
+        for invalid in ('/v1//missions', '/v1/%6dissions', '/v1/missions/', '/v1/missions/invalid',
+                        '/v1/missions/abcdefab-1234-4234-8234-123456789abc/extra'):
+            self.assertEqual(self.request('GET', invalid, headers=self.user)[0], 404)
 
     def test_05_upload_routes(self):
         self.backend.capture = []
@@ -546,13 +617,13 @@ class Gateway(unittest.TestCase):
         self.assertEqual(self.request('GET', '/v1/me', headers={'Cookie': 'session=synthetic-valid'})[0], 200)
 
     def test_10_backend_outage_fails_closed(self):
-        self.assertEqual(self.request('GET', '/universe.json', headers={'Cookie': 'session=synthetic-valid'})[0], 200)
+        self.assertEqual(self.request('GET', '/v1/me', headers={'Cookie': 'session=synthetic-valid'})[0], 200)
         self.backend.shutdown()
         self.backend.server_close()
         status, headers, _ = self.request('POST', self.confirm, headers={**self.user, **self.device})
         self.assertEqual(status, 502)
         self.assertEqual(headers.get('Cache-Control'), 'no-store')
-        for path, expected in (('/universe.json', 500), ('/v1/me', 502)):
+        for path, expected in (('/universe.json', 404), ('/v1/me', 502)):
             status, headers, body = self.request('GET', path, headers={'Cookie': 'session=synthetic-valid'})
             self.assertEqual(status, expected)
             self.assertEqual(headers.get('Cache-Control'), 'no-store')
