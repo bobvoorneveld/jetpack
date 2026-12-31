@@ -18,7 +18,14 @@ void sodium_memzero(void* ptr,size_t n){memset(ptr,0,n);}
 int xTaskCreate(void(*fn)(void*),const char*,int,void*,int,void*){assert(!task); if(noMemory)return 0; task=fn;return 1;}
 constexpr int pdPASS=1;
 void vTaskDelete(void*){task=nullptr;}
+#define JETPACK_NVS_SIGNER
+namespace benchSigner { struct NvsSigner {
+ unsigned attempts = 0;
+ bool available = true;
+ bool enroll(){++attempts;return available;}
+}; }
 namespace benchPair { struct Client {
+ explicit Client(benchSigner::NvsSigner&) {}
  bool start(uint64_t){return true;} bool poll(uint64_t){return true;}
  bool accept(uint64_t){++signs;return true;} bool cancel(uint64_t){++stops;return true;}
  const char* path(){return "";} const char* body(){return "";} const char* secret(){return "";}
@@ -40,6 +47,7 @@ int main(){
  using namespace pairRun;
  assert(flow.start(1800000000,0));
  tick(0,true,false);assert(task && !calls);task(nullptr);
+ assert(signer.attempts==1);
  tick(1,true,false);assert(lcd=="01234567");
  tick(5000,true,false);assert(!task);tick(5001,true,true);assert(task);task(nullptr);
  tick(5010,true,true);assert(lcd=="123456");tick(5200,true,true);assert(!task);
@@ -60,4 +68,7 @@ int main(){
  assert(!busy() && flow.state==benchFlow::State::failed);
  const auto& last=diagnostics::ring.events[diagnostics::ring.head-1];
  assert(last.id==15 && last.freeKiB==46 && last.largestKiB==19);
+ noMemory=false; signer.available=false; const auto before=calls;
+ assert(flow.start(1800000000,0));tick(0,true,false);assert(task);task(nullptr);
+ tick(1,true,false);assert(calls==before && !busy());
 }

@@ -5,11 +5,19 @@
 #ifndef PAIR_RUNTIME_HOST
 #include "BenchPairClient.h"
 #include "BenchPairTLS.h"
+#ifdef JETPACK_NVS_SIGNER
+#include "BenchPairSigner.h"
+#endif
 #endif
 namespace pairRun {
 using namespace benchFlow;
 inline benchFlow::Flow flow;
+#ifdef JETPACK_NVS_SIGNER
+inline benchSigner::NvsSigner signer;
+inline benchPair::Client client(signer);
+#else
 inline benchPair::Client client;
+#endif
 inline std::atomic<bool> finished{false};
 inline Job work;
 inline uint32_t launched;
@@ -18,11 +26,18 @@ inline bool success;
 inline bool busy(){return flow.active() || flow.running!=Job::none;}
 using benchTLS::event;
 
+inline bool startEnrollment() {
+#ifdef JETPACK_NVS_SIGNER
+  if (!timestamp || !signer.enroll()) return false;
+#endif
+  return client.start(timestamp);
+}
+
 // Exclusive client access until release publication. No network I/O in BLE or loop.
 inline void worker(void*) {
   event(16);
   char response[769]{};
-  const bool ready=work==Job::create?client.start(timestamp):
+  const bool ready=work==Job::create?startEnrollment():
     work==Job::poll?client.poll(timestamp):work==Job::sign?client.accept(timestamp):
     work==Job::cancel && client.cancel(timestamp);
   if (!ready) event(17);
