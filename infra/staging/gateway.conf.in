@@ -5,6 +5,14 @@ log_format jetpack_staging_safe '$status $body_bytes_sent $request_time';
 limit_req_zone $binary_remote_addr zone=jetpack_staging_auth:1m rate=5r/s;
 limit_req_zone $binary_remote_addr zone=jetpack_staging_all:1m rate=20r/s;
 limit_conn_zone $binary_remote_addr zone=jetpack_staging_connections:1m;
+limit_conn_zone $binary_remote_addr zone=jetpack_staging_upload_connections:1m;
+limit_req_zone $binary_remote_addr zone=jetpack_staging_upload:1m rate=5r/s;
+# Fixed-length batches only. Absent Content-Length also means empty without TE.
+map "$uri:$content_length" $jetpack_upload_length_ok {
+    default 0;
+    ~^/v1/missions/append:[1-9][0-9]*$ 1;
+    ~^/v1/missions/finalize:0?$ 1;
+}
 # Classify presence separately: arbitrary header values must not inject separators.
 # Only the API validates the session, configured Origin, account and device secret.
 map $http_authorization $jetpack_p4_auth {
@@ -175,6 +183,35 @@ server {
             proxy_pass http://@BACKEND@;
         }
         return 404;
+    }
+    location ~ ^/v1/missions/(append|finalize)$ {
+        access_log off;
+        if ($request_uri != $uri) { return 404; }
+        if ($request_method != POST) { return 405; }
+        # Forward the original Authorization (not the browser header list).
+        # Only the API can authenticate the P3 session and recorder scope.
+        if ($http_authorization !~* "^Bearer [A-Za-z0-9+/]{43}$") { return 401; }
+        if ($http_cookie != "") { return 401; }
+        if ($http_origin != "") { return 401; }
+        if ($http_sec_fetch_site != "") { return 401; }
+        if ($http_x_jetpack_account != "") { return 401; }
+        if ($http_x_jetpack_csrf != "") { return 401; }
+        if ($http_content_type !~* ^application/octet-stream$) { return 415; }
+        if ($http_content_encoding != "") { return 415; }
+        if ($http_transfer_encoding != "") { return 400; }
+        if ($jetpack_upload_length_ok = 0) { return 400; }
+        limit_conn jetpack_staging_connections 8;
+        limit_conn jetpack_staging_upload_connections 2;
+        limit_req zone=jetpack_staging_all burst=40 nodelay;
+        limit_req zone=jetpack_staging_upload burst=10 nodelay;
+        client_max_body_size 64k;
+        client_body_buffer_size 64k;
+        proxy_set_header Host $host;
+        proxy_set_header Connection close;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_pass http://@BACKEND@;
     }
     location = /v1/me {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }

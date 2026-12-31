@@ -11,7 +11,7 @@ remain required.
 ## Proposed scope
 
 Replace only the Jetpack staging site's two server blocks with the rendered
-`gateway.conf.in`, including its three uniquely named Jetpack-only shared-memory
+`gateway.conf.in`, including its five uniquely named Jetpack-only shared-memory
 zones and status-only log format in the surrounding `http` context. Do not edit
 another vhost, shared trust/real-IP policy, service, environment or database.
 Do not add another active copy of the old server blocks or zone declarations.
@@ -19,7 +19,7 @@ Do not add another active copy of the old server blocks or zone declarations.
 The template deliberately supports only the present single-file web build:
 `/`, `/index.html`, `/universe.json`, `/v1/me`, password login/logout/change-password,
 the four passkey registration/login options/verify routes, and the explicit
-pairing, device authentication and inventory routes below. Unknown paths,
+pairing, device authentication, inventory and Mission upload routes below. Unknown paths,
 including public `/health`, remain 404. Passkey and password actions require POST;
 identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
 
@@ -30,7 +30,7 @@ identity and fixture reads permit GET/HEAD. There is no catch-all API proxy.
   Each request uses internal `auth_request /_session` to `/v1/me`, forwards the
   browser cookie, removes bearer Authorization, and sends no request body.
   Existing browser routes remove Authorization; the new routes reject mixed
-  credentials instead. Bearer-only access is intentionally unsupported. No JWT/local cookie
+  credentials instead. Browser routes do not accept bearer-only access. No JWT/local cookie
   parsing or authentication is implemented in nginx.
 - Private reads fail closed on 401/403 or upstream failure. Auth-request upstream
   outage returns 500; direct API outage returns 502. No stale fixture fallback.
@@ -109,6 +109,33 @@ the shared invalid-device budget returns 429 with `Retry-After`.
   Origin as applicable, duplicate and malformed inputs, live session and account
   binding, canonical device secret and proof, ownership and P4 rolling budgets.
   The synthetic backend only echoes requests; it proves none of these checks.
+
+## Mission upload proposal (#21)
+
+Only literal HTTPS `POST /v1/missions/append` and `POST /v1/missions/finalize`
+are proxied. Queries (even `?`) and normalized aliases return 404, wrong methods
+405. Follow the [upload contract](../../docs/mission/README.md#incremental-upload-21).
+This gateway requires fixed-length batches: append sends `Content-Length` of
+1–65536 bytes, finalize sends zero or omits the length with no body. No chunked
+transfer (400). Both require `application/octet-stream` without content encoding
+(415). The 64 KiB cap (413) and matching body buffer are local to these routes.
+
+The gateway passes the original P3 bearer (43 unpadded standard Base64 characters)
+and Mission headers unchanged, replacing source IP headers and forwarded scheme.
+Missing or malformed bearer and nonempty Cookie, Origin, Sec-Fetch-Site,
+X-Jetpack-Account or X-Jetpack-CSRF return 401. nginx variables cannot distinguish
+empty fields from absent ones; an empty Cookie still reaches the API for rejection.
+Only the API checks token validity, enrollment, scope, Mission fields and receipt.
+Do not treat gateway admission as authorization or a timeout as a failed commit.
+
+Both endpoints share **two active uploads and 5 requests/second per IP, burst 10**
+(429 on excess), in addition to the general HTTPS budgets. These limits apply
+after local header checks. The existing inactivity and upstream timeouts apply,
+with no proxy retry. Upload location access logging is off, including local
+rejections; site error logging stays disabled. Other locations retain numeric
+logs. Run the full isolated suite below for synthetic TLS forwarding, rejection,
+incomplete-body timeout, admission, burst recovery and log checks. Its backend
+is a test double, not the Swift service or evidence of durable storage.
 
 ## Exact deployment slots (for review only)
 
