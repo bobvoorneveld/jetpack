@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, nextTick, onMounted, onUnmounted } from "vue";
+import { text, type Message } from "./language";
 const emit = defineEmits<{ session: [active: boolean]; suspend: []; verified: [] }>();
 const signedIn = ref(false);
 const busy = ref(false);
-const error = ref("");
+const error = ref<Message | "">("");
 // All work for one account lifetime is cancelled when that session ends.
 let account = new AbortController();
 let accountId: string | undefined;
@@ -61,7 +62,7 @@ async function restore(lifetime?: AbortSignal) {
   const timer = lifetime ? undefined : window.setTimeout(() => {
     if (signal.aborted) return;
     clearSession();
-    error.value = "Could not check your session.";
+    error.value = "sessionFailed";
   }, 10000);
   try {
     const response = await fetch("/v1/me", {
@@ -99,7 +100,7 @@ async function restore(lifetime?: AbortSignal) {
   } catch {
     if (signal.aborted) return;
     clearSession();
-    error.value = "Could not check your session.";
+    error.value = "sessionFailed";
   } finally {
     clearTimeout(timer);
     if (sessionCheck === check) {
@@ -221,12 +222,10 @@ async function passkey(action: "register" | "login") {
     if (accountSignal.aborted) return;
     if (signal.aborted) {
       if (register) close();
-      error.value = "Passkey request cancelled.";
+      error.value = "cancelled";
     } else if (register)
-      warning.value = "Passkey not added. Try again or cancel.";
-    else
-      error.value =
-        "Could not sign in with a passkey. Try again or use your password.";
+      warning.value = "addFailed";
+    else error.value = "passkeyFailed";
   } finally {
     if (!accountSignal.aborted) {
       pending.value = undefined;
@@ -246,7 +245,7 @@ async function logout() {
     clearSession();
   } catch {
     if (signal.aborted) return;
-    error.value = "Could not log out. Try again.";
+    error.value = "logoutFailed";
   } finally {
     if (!signal.aborted) busy.value = false;
   }
@@ -255,11 +254,11 @@ const dialog = ref<HTMLDialogElement>();
 const signingIn = ref(false);
 const email = ref("");
 const password = ref("");
-const warning = ref("");
+const warning = ref<Message | "">("");
 const changing = ref(false);
 const newPassword = ref("");
 const confirmation = ref("");
-const notice = ref("");
+const notice = ref<Message | "">("");
 const emailInput = ref<HTMLInputElement>();
 const passwordInput = ref<HTMLInputElement>();
 function clearPasswords() {
@@ -290,11 +289,11 @@ async function submit() {
   try {
     if (changing.value) {
       if (Array.from(newPassword.value).length < 15) {
-        warning.value = "Use at least 15 characters.";
+        warning.value = "tooShort";
         return;
       }
       if (newPassword.value !== confirmation.value) {
-        warning.value = "Passwords do not match.";
+        warning.value = "mismatch";
         return;
       }
       const response = await post("change-password", {
@@ -304,7 +303,7 @@ async function submit() {
       signal.throwIfAborted();
       if (response.status !== 204) throw new Error();
       clearPasswords();
-      notice.value = "Password changed. Sign in again with your new password.";
+      notice.value = "changed";
     } else {
       const response = await post("login", credentials, signal);
       signal.throwIfAborted();
@@ -326,9 +325,7 @@ async function submit() {
     passwordInput.value?.focus();
   } catch {
     if (signal.aborted) return;
-    warning.value = changing.value
-      ? "Could not change your password. Sign in again to retry."
-      : "Could not sign in. Check your email and password and try again.";
+    warning.value = changing.value ? "changeFailed" : "loginFailed";
     clearPasswords();
   } finally {
     if (!signal.aborted) busy.value = false;
@@ -338,7 +335,7 @@ async function submit() {
 <template>
   <div class="account">
     <template v-if="signedIn">
-      <span>Signed in</span>
+      <span>{{ text.signedIn }}</span>
       <button
         v-if="supportsPasskeys"
         :disabled="busy"
@@ -349,20 +346,20 @@ async function submit() {
           nextTick(() => dialog?.showModal());
         "
       >
-        Add passkey
+        {{ text.addPasskey }}
       </button>
-      <button :disabled="busy" @click="logout">Log out</button>
-      <span v-if="added" role="status">Passkey added.</span>
+      <button :disabled="busy" @click="logout">{{ text.signOut }}</button>
+      <span v-if="added" role="status">{{ text.added }}</span>
       <dialog
         v-if="adding"
         ref="dialog"
         aria-labelledby="add-title"
         @cancel.prevent="!busy && close()"
       >
-        <h2 id="add-title">Add passkey</h2>
+        <h2 id="add-title">{{ text.addPasskey }}</h2>
         <form method="post" @submit.prevent="passkey('register')">
           <label
-            >Current password<input
+            >{{ text.currentPassword }}<input
               type="password"
               autocomplete="current-password"
               v-model="password"
@@ -370,20 +367,20 @@ async function submit() {
               autofocus
               :readonly="busy"
           /></label>
-          <p v-if="warning" role="alert">{{ warning }}</p>
-          <button class="pair" type="submit" :disabled="busy">Continue</button>
+          <p v-if="warning" role="alert">{{ text[warning] }}</p>
+          <button class="pair" type="submit" :disabled="busy">{{ text.proceed }}</button>
           <button
             type="button"
             @click="pending ? pending.abort() : close()"
             :disabled="busy && !pending"
           >
-            Cancel
+            {{ text.cancel }}
           </button>
         </form>
       </dialog>
     </template>
     <template v-else>
-      <button v-if="pending" @click="pending.abort()">Cancel</button>
+      <button v-if="pending" @click="pending.abort()">{{ text.cancel }}</button>
       <button
         :disabled="busy"
         @click="
@@ -391,14 +388,14 @@ async function submit() {
           signingIn = true;
         "
       >
-        Sign in
+        {{ text.signIn }}
       </button>
       <button
         v-if="supportsPasskeys"
         :disabled="busy"
         @click="passkey('login')"
       >
-        Sign in with passkey
+        {{ text.passkeyLogin }}
       </button>
       <dialog
         v-if="signingIn"
@@ -407,15 +404,12 @@ async function submit() {
         @vue:mounted="dialog?.showModal()"
         @cancel.prevent="!busy && close()"
       >
-        <small>JETPACK / STAGING</small>
+        <small>JETPACK / {{ text.staging }}</small>
         <h2 id="account-title">
-          {{ changing ? "Change password" : "Sign in" }}
+          {{ changing ? text.changePassword : text.signIn }}
         </h2>
-        <p v-if="notice" role="status">{{ notice }}</p>
-        <p v-if="changing">
-          Your password is temporary. Choose a new password with at least 15
-          characters.
-        </p>
+        <p v-if="notice" role="status">{{ text[notice] }}</p>
+        <p v-if="changing">{{ text.temporary }}</p>
         <form
           :key="String(changing)"
           :id="changing ? 'change-password' : 'login'"
@@ -425,7 +419,7 @@ async function submit() {
           @submit.prevent="submit"
         >
           <label :for="changing ? 'change-email' : 'login-email'"
-            >Email<input
+            >{{ text.email }}<input
               :id="changing ? 'change-email' : 'login-email'"
               type="email"
               name="email"
@@ -438,7 +432,7 @@ async function submit() {
           /></label>
           <template v-if="changing">
             <label
-              >New password<input
+              >{{ text.newPassword }}<input
                 ref="passwordInput"
                 type="password"
                 name="newPassword"
@@ -449,7 +443,7 @@ async function submit() {
                 :readonly="busy"
             /></label>
             <label
-              >Confirm new password<input
+              >{{ text.confirmPassword }}<input
                 type="password"
                 name="confirmation"
                 autocomplete="new-password"
@@ -459,7 +453,7 @@ async function submit() {
             /></label>
           </template>
           <label v-else for="login-password"
-            >Password<input
+            >{{ text.password }}<input
               id="login-password"
               ref="passwordInput"
               type="password"
@@ -468,15 +462,15 @@ async function submit() {
               required
               :readonly="busy"
           /></label>
-          <p v-if="warning" role="alert">{{ warning }}</p>
+          <p v-if="warning" role="alert">{{ text[warning] }}</p>
           <button class="pair" type="submit" :disabled="busy">
-            {{ changing ? "Change password" : "Sign in" }}
+            {{ changing ? text.changePassword : text.signIn }}
           </button>
-          <button type="button" @click="close" :disabled="busy">Cancel</button>
+          <button type="button" @click="close" :disabled="busy">{{ text.cancel }}</button>
         </form>
       </dialog>
     </template>
-    <span v-if="error" role="alert">{{ error }}</span>
+    <span v-if="error" role="alert">{{ text[error] }}</span>
   </div>
 </template>
 <style scoped>

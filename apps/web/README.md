@@ -6,7 +6,17 @@ Serve the built app over HTTPS with the API at `/v1` on the same origin. The bro
 
 **Sign in** mounts a fresh dialog on each open. The form reads the displayed email and password on submit, even when autofill sends no input events. Cancel or Escape dismisses the idle dialog and removes both fields. The browser tests simulate autofill, not an installed password manager. To check a specific manager, use a synthetic test account in an isolated profile: check that it offers the saved login on first open and after Cancel → Sign in, then fill both fields and press Enter without editing. Expect the signed-in dashboard.
 
+## Language and artwork
+
+The app starts in Dutch for a Dutch browser language (`nl`, including `nl-NL` and `nl-BE`) and in English otherwise. Use **NL / EN** in the header before or after signing in. The switch updates the page language, labels, messages, Mission dates and numbers without reloading the account or changing the selected route or layer. Times remain UTC. Reloading uses the browser language again; the app stores no language preference. Browser and system prompts follow their own language settings.
+
+The build embeds both PNGs in `dist/index.html` as `data:` URLs. Keep `img-src data:` enabled; no image host is needed. `src/LaunchDelta.png` and `src/AppIcon.png` are byte-for-byte copies of `LaunchDelta.imageset/Delta-3x.png` and `AppIcon.appiconset/Delta.png` in the iOS asset catalog at `db4ad8c`. When updating the artwork, verify both originals and update the SHA-256 expectations in `test/web.mjs`.
+
+After building, run `node --test --test-name-pattern='embedded iOS|language preference|Dutch' test/web.mjs` for the focused synthetic checks. These decode and draw the embedded images under a data-only image policy, check the single-file output and exercise language selection, account errors, pairing and Mission views. They do not inspect the browser tab itself.
+
 ## Private Universe
+
+In both languages the map uses **Spark** or **Sector** for one visit and the plural for zero or multiple cells. A Mission without positions shows zero visits; an unavailable layer shows no count. Each Mission button keeps its number and UTC start label as its accessible name. Its accessible description gives the visible duration and GPS fix count. The browser tests check these descriptions in Chromium’s accessibility tree before and after switching languages.
 
 **Missions** lists saved recordings by UTC start time, duration (minutes:seconds) and fix count. Select one to fit and highlight its route, or **All Missions** for the complete map. **Refresh Missions** reloads the account’s data after sync. There are no sample routes, public track links or editing controls. Points and hexagons are projected locally in Web Mercator, north up. No external tiles or geocoding are requested. A dot marks a single fix; separate segments and separate Missions are never connected.
 

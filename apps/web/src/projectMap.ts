@@ -87,10 +87,7 @@ export function projectMap(
   }
   const metres = (140 * 6378137) / (scale * Math.cosh(middleY));
   return {
-    scaleLabel:
-      metres >= 1000
-        ? `${(metres / 1000).toPrecision(2)} km`
-        : `${Math.round(metres)} m`,
+    metres,
     lines: segments.map((segment) =>
       segment.map(([lon, lat]) =>
         project([lon, Math.max(-85.05112878, Math.min(85.05112878, lat))]),

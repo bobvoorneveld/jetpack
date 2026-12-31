@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { fields, inventory, invitation, label } from "./pairing";
+import { text, type Message } from "./language";
 type Binding = { signal: AbortSignal; id: string };
 const props = defineProps<{
   binding: () => Binding;
@@ -53,7 +54,7 @@ onMounted(refresh);
 onBeforeUnmount(() => pending?.abort());
 const popup = ref<HTMLDialogElement>();
 const code = ref("");
-const message = ref("");
+const message = ref<Message | "">("");
 const comparison = ref("");
 const device = ref<Awaited<ReturnType<typeof invitation>>>();
 const step = ref<
@@ -87,21 +88,15 @@ function start() {
   step.value = "entry";
   popup.value?.showModal();
 }
-function fail(reason: string) {
+function fail(reason: Message) {
   clear();
   step.value = "error";
   message.value = reason;
 }
 function timeout() {
   if (enrollmentSubmitted) return void reconcile();
-  fail(
-    step.value === "finishing"
-      ? uncertain
-      : "Pairing timed out. Start again with a fresh code.",
-  );
+  fail(step.value === "finishing" ? "uncertain" : "timeout");
 }
-const uncertain =
-  "Pairing could not be verified. Check your account’s devices before trying again.";
 function check(signal: AbortSignal) {
   signal.throwIfAborted();
   if (device.value && Date.now() >= device.value.expiresAt * 1000) {
@@ -169,16 +164,16 @@ function failure() {
   if (enrollmentSubmitted) return void reconcile();
   fail(
     step.value === "finishing"
-      ? uncertain
+      ? "uncertain"
       : step.value === "cancelling"
-        ? "Cancellation not verified. Reject on your device."
-        : "Could not verify pairing. Reject any prompt and start again.",
+        ? "cancelFailed"
+        : "pairFailed",
   );
 }
 function lookup() {
   if (step.value !== "entry") return;
   if (!/^[0-9]{8}$/.test(code.value)) {
-    message.value = "Enter exactly eight digits.";
+    message.value = "invalidCode";
     return;
   }
   step.value = "lookup";
@@ -225,7 +220,7 @@ function progress(approve: boolean) {
         comparison.value = digits;
         step.value = "waiting";
         if (!approve)
-          message.value = "Still waiting for physical confirmation.";
+          message.value = "waiting";
         poll = window.setTimeout(() => progress(false), 5000);
       };
     },
@@ -261,7 +256,7 @@ async function reconcile() {
   if (signal.aborted) return;
   if (list?.some((item) => item.fingerprint === fingerprint)) {
     step.value = "paired";
-  } else fail(uncertain);
+  } else fail("uncertain");
 }
 function cancel() {
   if (["approving", "cancelling", "finishing"].includes(step.value)) return;
@@ -285,78 +280,74 @@ function close() {
 }
 </script>
 <template>
-  <section aria-label="Account devices">
-    <h3>Account devices</h3>
-    <p v-if="loading" role="status">Checking devices…</p>
-    <p v-else-if="!devices" role="alert">Could not load devices.</p>
-    <p v-else-if="!devices.length">No paired devices.</p>
+  <section :aria-label="text.inventory">
+    <h3>{{ text.inventory }}</h3>
+    <p v-if="loading" role="status">{{ text.checking }}</p>
+    <p v-else-if="!devices" role="alert">{{ text.devicesFailed }}</p>
+    <p v-else-if="!devices.length">{{ text.noDevices }}</p>
     <ul v-else>
       <li v-for="item in devices" :key="item.deviceId">
         <bdi>{{ item.name }}</bdi> · <bdi>{{ item.model }}</bdi><br />
         <code>{{ item.fingerprint }}</code>
       </li>
     </ul>
-    <button :disabled="loading" @click="refresh">Refresh devices</button>
-    <button class="pair" @click="start">Pair device</button>
+    <button :disabled="loading" @click="refresh">{{ text.refreshDevices }}</button>
+    <button class="pair" @click="start">{{ text.pair }}</button>
   </section>
   <dialog ref="popup" aria-labelledby="pairTitle" @cancel.prevent="cancel">
-    <small>JETPACK / ACCOUNT PAIRING</small>
+    <small>JETPACK / {{ text.pairing }}</small>
     <h2 id="pairTitle">
-      {{ step === "paired" ? "Device paired" : "Link your Jetpack" }}
+      {{ step === "paired" ? text.paired : text.link }}
     </h2>
     <form v-if="step === 'entry'" @submit.prevent="lookup">
-      <p>Enter the eight-digit code shown on your Jetpack.</p>
+      <p>{{ text.enterCode }}</p>
       <input
-        aria-label="Pairing code"
+        :aria-label="text.code"
         v-model="code"
         inputmode="numeric"
         autocomplete="off"
       />
-      <button class="pair">Check code</button>
+      <button class="pair">{{ text.checkCode }}</button>
     </form>
     <template v-if="device">
       <p>
-        Name: <bdi>{{ device.name }}</bdi><br />Model:
+        {{ text.name }}: <bdi>{{ device.name }}</bdi><br />Model:
         <bdi>{{ device.model }}</bdi>
       </p>
       <p>
-        Fingerprint: <code>{{ device.fingerprint }}</code>
+        {{ text.fingerprint }}: <code>{{ device.fingerprint }}</code>
       </p>
     </template>
     <template v-if="step === 'review'">
-      <p>Approve only if these details match your device.</p>
+      <p>{{ text.review }}</p>
       <button class="pair" @click="progress(true)">
-        Approve device
+        {{ text.approve }}
       </button></template
     >
     <template v-if="step === 'waiting'">
       <div class="watch">{{ comparison }}</div>
-      <p>
-        Compare all six digits on both screens. Press the physical button on
-        your Jetpack only if they match. Otherwise reject on the device and
-        cancel here.
-      </p>
+      <p>{{ text.compare }}</p>
     </template>
     <template v-if="step === 'confirmed'"
-      ><p>Device confirmed. Finish to link it to your account.</p>
-      <button class="pair" @click="finish">Finish pairing</button></template
+      ><p>{{ text.confirmed }}</p>
+      <button class="pair" @click="finish">{{ text.finish }}</button></template
     >
-    <p v-if="step === 'checking'" role="status">Checking account devices…</p>
-    <p v-if="step === 'paired'">Enrollment verified. Sync has not started.</p>
+    <p v-if="step === 'checking'" role="status">{{ text.verifying }}</p>
+    <p v-if="step === 'paired'">{{ text.verified }}</p>
     <p v-if="message" :role="step === 'waiting' ? 'status' : 'alert'">
-      {{ message }}
+      {{ text[message] }}
     </p>
     <p
       v-if="['lookup', 'approving', 'finishing', 'cancelling'].includes(step)"
       role="status"
     >
-      Waiting for the server…
+      {{ text.server }}
     </p>
     <button
       @click="cancel"
       :disabled="['approving', 'finishing', 'cancelling'].includes(step)"
     >
-      {{ ["paired", "checking", "error"].includes(step) ? "Close" : "Cancel" }}
+      {{ ["paired", "checking", "error"].includes(step) ? text.close : text.cancel }}
     </button>
   </dialog>
 </template>
