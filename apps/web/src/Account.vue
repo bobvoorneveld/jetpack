@@ -218,6 +218,7 @@ async function logout() {
   }
 }
 const dialog = ref<HTMLDialogElement>();
+const signingIn = ref(false);
 const email = ref("");
 const password = ref("");
 const warning = ref("");
@@ -225,13 +226,16 @@ const changing = ref(false);
 const newPassword = ref("");
 const confirmation = ref("");
 const notice = ref("");
+const emailInput = ref<HTMLInputElement>();
 const passwordInput = ref<HTMLInputElement>();
 function clearPasswords() {
+  if (passwordInput.value) passwordInput.value.value = "";
   changing.value = false;
   password.value = newPassword.value = confirmation.value = "";
 }
 function close() {
   dialog.value?.close();
+  signingIn.value = false;
   adding.value = false;
   clearPasswords();
   email.value = notice.value = warning.value = "";
@@ -240,6 +244,13 @@ async function submit() {
   if (busy.value) return;
   const { signal } = account;
   warning.value = notice.value = "";
+  // Managers can fill either field without firing input events. Let the DOM
+  // own login values across renders; keep the original pair for a required change.
+  if (!changing.value) {
+    if (!emailInput.value || !passwordInput.value) return;
+    email.value = emailInput.value.value;
+    password.value = passwordInput.value.value;
+  }
   const credentials = { email: email.value, password: password.value };
   busy.value = true;
   try {
@@ -343,7 +354,7 @@ async function submit() {
         :disabled="busy"
         @click="
           error = '';
-          dialog?.showModal();
+          signingIn = true;
         "
       >
         Sign in
@@ -356,8 +367,10 @@ async function submit() {
         Sign in with passkey
       </button>
       <dialog
+        v-if="signingIn"
         ref="dialog"
         aria-labelledby="account-title"
+        @vue:mounted="dialog?.showModal()"
         @cancel.prevent="!busy && close()"
       >
         <small>JETPACK / STAGING</small>
@@ -369,13 +382,22 @@ async function submit() {
           Your password is temporary. Choose a new password with at least 15
           characters.
         </p>
-        <form :key="String(changing)" method="post" @submit.prevent="submit">
-          <label
+        <form
+          :key="String(changing)"
+          :id="changing ? 'change-password' : 'login'"
+          :name="changing ? 'change-password' : 'login'"
+          aria-labelledby="account-title"
+          method="dialog"
+          @submit.prevent="submit"
+        >
+          <label :for="changing ? 'change-email' : 'login-email'"
             >Email<input
+              :id="changing ? 'change-email' : 'login-email'"
               type="email"
               name="email"
               autocomplete="username"
-              v-model="email"
+              ref="emailInput"
+              :defaultValue="email"
               required
               autofocus
               :readonly="busy || changing"
@@ -402,13 +424,13 @@ async function submit() {
                 :readonly="busy"
             /></label>
           </template>
-          <label v-else
+          <label v-else for="login-password"
             >Password<input
+              id="login-password"
               ref="passwordInput"
               type="password"
               name="password"
               autocomplete="current-password"
-              v-model="password"
               required
               :readonly="busy"
           /></label>

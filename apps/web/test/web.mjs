@@ -486,6 +486,82 @@ for (const [label, payload] of [
 }
 
 const credentials = { email: "pilot@example.test", password: "fixture-only" };
+test("sign-in form appears only on demand with stable, labelled fields on reopen", async (t) => {
+  const { page, button, posts } = await staging(t);
+  for (const dismiss of ["Cancel", "Escape"]) {
+    assert.equal(await page.locator("input[type=password]").count(), 0);
+    // A manager scanning newly inserted fields should find them visible immediately.
+    const firstScan = await page.evaluateHandle(() => {
+      const scan = {};
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector("input[type=password]");
+        if (!field) return;
+        scan.visible = field.checkVisibility();
+        observer.disconnect();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return scan;
+    });
+    await button("Sign in").click();
+    assert.equal(await firstScan.evaluate((scan) => scan.visible), true);
+    const form = page.getByRole("dialog", { name: "Sign in" }).getByRole("form", { name: "Sign in" });
+    assert.ok(await form.isVisible());
+    assert.equal(await form.getAttribute("id"), "login");
+    assert.equal(await form.getAttribute("name"), "login");
+    assert.equal(await form.evaluate((el) => el.method), "dialog");
+    assert.equal(await form.locator("input").count(), 2);
+    for (const [label, type, token] of [
+      ["Email", "email", "username"],
+      ["Password", "password", "current-password"],
+    ]) {
+      const input = form.getByLabel(label, { exact: true });
+      assert.ok(await input.isEditable());
+      assert.ok(await input.isVisible());
+      assert.equal(await input.getAttribute("id"), `login-${type}`);
+      assert.equal(await input.getAttribute("name"), type);
+      assert.equal(await input.getAttribute("type"), type);
+      assert.equal(await input.getAttribute("autocomplete"), token);
+      assert.equal(await input.inputValue(), "");
+      await input.evaluate((el, value) => { el.value = value; }, credentials[type]);
+    }
+    if (dismiss === "Escape") await page.keyboard.press("Escape");
+    else await button("Cancel").click();
+    await form.waitFor({ state: "detached" });
+  }
+  assert.equal(posts.length, 0);
+});
+test("silent autofill submits the displayed login values and clears a rejected password", async (t) => {
+  const { page, button, posts, replies } = await staging(t);
+  replies.push({ status: 401 });
+  await button("Sign in").click();
+  const email = page.getByLabel("Email");
+  const password = page.getByLabel("Password", { exact: true });
+  const setSilently = (field, value) => field.evaluate((el, text) => { el.value = text; }, value);
+  await setSilently(email, credentials.email);
+  await setSilently(password, credentials.password);
+  await password.press("Enter");
+  await page.getByRole("alert").waitFor();
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0][4].email === credentials.email && posts[0][4].password === credentials.password);
+  assert.ok((await password.inputValue()) === "");
+  assert.ok((await email.inputValue()) === credentials.email);
+});
+test("silent autofill survives editing the other field", async (t) => {
+  const { page, button, posts, replies } = await staging(t);
+  replies.push({ status: 204 });
+  await button("Sign in").click();
+  const email = page.getByLabel("Email");
+  const password = page.getByLabel("Password", { exact: true });
+  await password.evaluate((el, text) => { el.value = text; }, credentials.password);
+  const retry = "retry@example.test";
+  await email.fill(retry);
+  assert.ok((await password.inputValue()) === credentials.password);
+  await button("Sign in").click();
+  await button("Log out").waitFor();
+  assert.equal(posts.length, 1);
+  assert.ok(posts[0][4].email === retry && posts[0][4].password === credentials.password);
+  assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+});
 async function openLogin({ page, button }) {
   await button("Sign in").click();
   const dialog = page.getByRole("dialog");
@@ -780,8 +856,7 @@ for (const stage of ["options", "verify"]) {
       await button("Continue").click();
       if (expired) {
         await button("Sign in").waitFor();
-        assert.equal(await page.locator(".field, aside, dialog[open], input[type=password]").count(), 1); // Only the empty sign-in password input remains.
-        assert.equal(await page.locator(".field, aside, dialog[open]").count(), 0);
+        assert.equal(await page.locator(".field, aside, dialog[open], input[type=password]").count(), 0);
       } else {
         await page.getByRole("alert").waitFor();
         assert.equal(await page.getByLabel("Current password").inputValue(), "");
