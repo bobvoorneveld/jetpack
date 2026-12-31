@@ -299,7 +299,6 @@ function close() {
     <button :disabled="loading" @click="refresh">Refresh devices</button>
     <button class="pair" @click="start">Pair device</button>
   </section>
-  <h3>Demo filters</h3>
   <dialog ref="popup" aria-labelledby="pairTitle" @cancel.prevent="cancel">
     <small>JETPACK / ACCOUNT PAIRING</small>
     <h2 id="pairTitle">

@@ -1,297 +1,211 @@
 <script setup lang="ts">
-import { ref, computed, watch } from "vue";
-import { type Mission, grid, basemap } from "./grid";
-import Pairing from "./Pairing.vue";
+import { computed, ref, shallowRef } from "vue";
 import Account from "./Account.vue";
-import { parseMissions } from "./missions";
-const background = computed(() => basemap(large.value));
-const demo = ref<Mission[]>([]);
-const authorized = ref(false),
-  unavailable = ref(false);
-const confirmRemoval = ref<HTMLDialogElement>();
-const removed = ref<{ mission: Mission; index: number }>();
-function removeSelected() {
-  const index = demo.value.findIndex((m) => m.name === selected.value);
-  if (index < 0 || devices.value || !authorized.value) return;
-  confirmRemoval.value?.close();
-  removed.value = { mission: demo.value.splice(index, 1)[0]!, index };
-  reset();
-}
-function undo() {
-  if (removed.value) {
-    demo.value.splice(removed.value.index, 0, removed.value.mission);
-    removed.value = undefined;
-  }
-}
-let generation = 0;
-let pendingUniverse: AbortController | undefined;
-async function session(enabled: boolean) {
-  const seq = ++generation;
-  pendingUniverse?.abort();
-  pendingUniverse = undefined;
-  authorized.value = false;
-  removed.value = undefined;
-  demo.value = [];
-  unavailable.value = false;
-  reset();
-  large.value = false;
-  active.value = true;
-  if (!enabled) return;
-  const request = (pendingUniverse = new AbortController());
-  try {
-    const res = await fetch("/universe.json", {
-      signal: request.signal,
-      mode: "same-origin",
-      cache: "no-store",
-      redirect: "error",
-    });
-    if (!res.ok) throw Error();
-    const data = await res.json();
-    if (seq !== generation) return;
-    demo.value = parseMissions(data);
-    authorized.value = true;
-  } catch {
-    if (seq === generation) unavailable.value = true;
-  } finally {
-    if (pendingUniverse === request) pendingUniverse = undefined;
-  }
-}
-const missing = ref(new Set<string>());
-const large = ref(false);
-const active = ref(true),
-  devices = ref(false),
-  selected = ref("");
-watch([large, active, authorized], () => missing.value.clear());
-const label = computed(() => (devices.value ? "device" : "name"));
+import Pairing from "./Pairing.vue";
+import { loadMissions, type Mission } from "./missions";
+import { coverage, projectMap } from "./projectMap";
 const account = ref<InstanceType<typeof Account>>();
-const options = computed(() => [
-  ...new Set(demo.value.map((m) => m[label.value])),
-]);
-const routes = computed(() =>
-  active.value
-    ? demo.value.filter(
-        (m) => !selected.value || m[label.value] === selected.value,
-      )
-    : [],
-);
-function reset(byDevice = false) {
-  devices.value = byDevice;
-  selected.value = "";
+const state = ref<"guest" | "loading" | "ready" | "error">("guest");
+const missions = shallowRef<Mission[]>([]);
+const selected = shallowRef<Mission>();
+const devices = ref(false);
+const large = ref(false);
+let active: AbortController | undefined;
+// Only the start deadline survives a foreground restart, never the old queue.
+let pacing = { nextStart: 0 };
+
+function suspend() {
+  active?.abort();
+  active = undefined;
 }
-const universe = computed(() => grid(demo.value, large.value));
-function addSample() {
-  if (!authorized.value || demo.value.some((m) => m.name === "Garden sweep"))
-    return;
-  const track: [number, number][] = [];
-  for (let r = -2; r <= 2; r++) {
-    const q = r % 2 ? 3 : -3;
-    track.push([q, r], [-q, r]);
+function verified() {
+  if (state.value === "loading" && !active) void refresh();
+}
+
+function session(enabled: boolean) {
+  suspend();
+  pacing = { nextStart: 0 };
+  devices.value = large.value = false;
+  missions.value = [];
+  selected.value = undefined;
+  state.value = "guest";
+  if (enabled) void refresh();
+}
+async function refresh() {
+  const auth = account.value;
+  if (!auth || active) return;
+  const binding = auth.binding();
+  const request = new AbortController();
+  active = request;
+  const signal = AbortSignal.any([binding.signal, request.signal]);
+  state.value = "loading";
+  selected.value = undefined;
+  missions.value = [];
+  const timer = window.setTimeout(() => request.abort(), 60000);
+  // Release the snapshot even if a pending fetch ignores cancellation.
+  const cancelled = new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  try {
+    const result = await Promise.race([
+      loadMissions(binding.id, signal, auth.invalidate, pacing), cancelled,
+    ]);
+    signal.throwIfAborted();
+    await Promise.race([auth.verify(signal), cancelled]);
+    signal.throwIfAborted();
+    missions.value = result;
+    state.value = "ready";
+  } catch {
+    if (active === request && !binding.signal.aborted) state.value = "error";
+  } finally {
+    if (active === request) active = undefined;
+    clearTimeout(timer);
+    request.abort();
   }
-  demo.value.push({ name: "Garden sweep", device: "Jetpack Lite", track });
-  removed.value = undefined;
-  reset();
 }
-const map = computed(() => grid(routes.value, large.value));
+const layer = computed(() => coverage(missions.value, large.value));
+const map = computed(() =>
+  projectMap(missions.value, layer.value, selected.value, large.value),
+);
 </script>
 <template>
   <header>
     <svg width="32" height="32" viewBox="0 0 32 32">
       <path fill="#3aefff" d="M16 1L31 30 16 24 1 30Z" />
       <path fill="white" d="M16 1V24L1 30Z" /></svg
-    ><strong>JETPACK</strong
-    ><small v-if="authorized && active">Synthetic Demo</small>
-    <Account ref="account" @session="session" />
+    ><strong>JETPACK</strong>
+    <Account ref="account" @session="session" @suspend="suspend" @verified="verified" />
   </header>
-  <div v-if="!authorized" class="welcome">
+  <div v-if="state === 'guest'" class="welcome">
     <strong>JETPACK</strong>
-    <p>
-      {{
-        unavailable
-          ? "Session unavailable. Reload to try again."
-          : "Sign in to explore your map."
-      }}
-    </p>
+    <p>Sign in to explore your map.</p>
   </div>
-  <main v-else-if="active">
-    <section>
+  <main v-else>
+    <div v-if="state === 'loading'" role="status" class="welcome">
+      Loading Missions…
+    </div>
+    <section v-else>
       <div class="bar">
         <h1>Universe</h1>
-        <nav>
-          <button :aria-pressed="!large" @click="large = false">Sparks</button
-          ><button :aria-pressed="large" @click="large = true">Sectors</button>
+        <nav v-if="missions.length" aria-label="Map layer">
+          <button :aria-pressed="!large" @click="large = false">Sparks</button>
+          <button :aria-pressed="large" @click="large = true">Sectors</button>
         </nav>
       </div>
-      <div class="field" :class="{ large }">
+      <div class="field" :class="{ large, selected: !!selected }">
+        <p v-if="state === 'error'" role="alert">Could not load Missions.</p>
+        <p v-else-if="!missions.length">No saved Missions yet.</p>
+        <p v-else-if="map === undefined" role="alert">
+          Map too large for this layer. Switch layers to try again.
+        </p>
+        <p v-else-if="!map">No recorded positions.</p>
         <svg
+          v-else
           viewBox="0 0 800 520"
           role="img"
-          aria-label="Groningen · Martinitoren"
+          :aria-label="selected?.label ?? 'All Mission routes'"
         >
-          <g class="roads">
-            <image
-              v-for="tile in background.tiles"
-              :key="tile.url"
-              :href="tile.url"
-              :x="tile.x"
-              :y="tile.y"
-              width="256.5"
-              height="256.5"
-              @error="($event.target as SVGImageElement).isConnected && missing.add(tile.url)"
-              @load="missing.delete(tile.url)"
-            />
-          </g>
           <polygon
-            v-for="c in map.cells"
-            :key="c.points"
-            :points="c.points"
-            :class="{ visited: c.visited }"
+            v-for="cell in map.cells"
+            class="visited"
+            :key="cell.id"
+            :points="cell.points"
           />
           <path
-            v-if="universe.clusterSize"
+            v-if="map.outline"
             class="cluster"
-            :d="universe.outline.join(' ')"
-            fill="none"
+            :d="`M${map.outline}Z`"
             stroke="#ffe49b"
             stroke-width="4"
-            stroke-linecap="round"
-            vector-effect="non-scaling-stroke"
+            fill="none"
           />
-          <polyline
-            v-for="(line, i) in map.paths"
-            :key="i"
-            :points="line.join(' ')"
-          />
-          <circle
-            v-for="(line, i) in map.paths"
-            :key="'end' + i"
-            :cx="line.at(-1)?.[0]"
-            :cy="line.at(-1)?.[1]"
-            r="5"
-            fill="white"
-            stroke="#062832"
+          <template v-for="(line, i) in map.lines" :key="i">
+            <circle
+              v-if="line.length === 1"
+              class="singleton"
+              :cx="line[0][0]"
+              :cy="line[0][1]"
+              r="6"
+            />
+            <polyline v-else :points="line.join(' ')" />
+          </template>
+          <text x="20" y="36" fill="white" font-size="24">↑ N</text>
+          <text x="20" y="490" fill="white" font-size="24">
+            ≈ {{ map.scaleLabel }}
+          </text>
+          <path
+            d="M20 495v8h140v-8"
+            stroke="white"
+            fill="none"
             stroke-width="2"
           />
-          <path d="M400 249l9 19-9 -4-9 4z" fill="white" stroke="#022430">
-            <title>Martinitoren</title>
-          </path>
-          <g transform="translate(18 492)" fill="white">
-            <rect
-              x="-8"
-              y="-22"
-              :width="background.bar + 16"
-              height="43"
-              fill="#071420"
-              rx="4"
-            />
-            <text font-size="16">500 m</text>
-            <path
-              :d="`M0 5 v6 h${background.bar} v-6`"
-              stroke="white"
-              stroke-width="2"
-              fill="none"
-            />
-          </g>
         </svg>
-        <a
-          href="https://www.openstreetmap.org/copyright"
-          target="_blank"
-          rel="noopener"
-          >© OpenStreetMap contributors</a
-        ><span v-if="missing.size" class="notice">Map tiles unavailable</span>
       </div>
-      <footer>
-        <b>{{ map.count }} {{ large ? "Sectors" : "Sparks" }} visited</b
-        ><span aria-live="polite" :data-cluster="universe.clusterSize"
-          >Largest cluster · {{ universe.clusterSize }}
-          {{
-            large
-              ? universe.clusterSize === 1
-                ? "Sector"
-                : "Sectors"
-              : universe.clusterSize === 1
-                ? "Spark"
-                : "Sparks"
-          }}</span
+      <footer v-if="missions.length">
+        <b>{{ selected?.label ?? "All Missions" }}</b>
+        <span v-if="map"
+          >{{ map.cells.length }}
+          {{ large ? "Sectors" : "Sparks" }} visited</span
+        >
+        <span v-if="map" aria-live="polite" :data-cluster="map.coreSize"
+          >Galaxy · {{ map.coreSize }} (all Missions)</span
         >
       </footer>
     </section>
     <aside>
       <nav>
-        <button :aria-pressed="!devices" @click="reset()">Missions</button
-        ><button :aria-pressed="devices" @click="reset(true)">Devices</button>
+        <button :aria-pressed="!devices" @click="devices = false">
+          Missions</button
+        ><button :aria-pressed="devices" @click="devices = true">
+          Devices
+        </button>
       </nav>
-      <button
-        v-if="!devices && !options.includes('Garden sweep')"
-        @click="addSample"
-      >
-        Add demo Mission
-      </button>
-      <Pairing v-if="devices && account" :binding="account.binding" :verify="account.verify" :invalidate="account.invalidate" />
-      <button class="row" :aria-pressed="!selected" @click="selected = ''">
-        All {{ devices ? "devices" : "Missions" }}
-      </button>
-      <button
-        class="row"
-        v-for="(item, i) in options"
-        :key="item"
-        :aria-label="item"
-        :aria-pressed="selected === item"
-        @click="selected = item"
-      >
-        <span>0{{ i + 1 }}</span>
-        <div>
-          {{ item
-          }}<small>{{
-            devices
-              ? demo.filter((m) => m.device === item).length + " recorded"
-              : demo[i]!.device
-          }}</small>
-        </div>
-      </button>
-      <button
-        v-if="!devices && selected"
-        class="danger"
-        @click="confirmRemoval?.showModal()"
-      >
-        Remove Mission
-      </button>
-      <dialog ref="confirmRemoval" aria-labelledby="remove-title">
-        <small>JETPACK / SYNTHETIC DEMO</small>
-        <h2 id="remove-title">Remove “{{ selected }}”?</h2>
-        <p>
-          This hides the route and its unique discoveries from this demo. Reload
-          to restore all samples. No saved ride will be deleted.
+      <Pairing
+        v-if="devices && account"
+        :binding="account.binding"
+        :verify="account.verify"
+        :invalidate="account.invalidate"
+      />
+      <template v-else>
+        <button :disabled="state === 'loading'" @click="refresh">Refresh Missions</button>
+        <button
+          v-if="missions.length"
+          class="row"
+          :aria-pressed="!selected"
+          @click="selected = undefined"
+        >
+          All Missions
+        </button>
+        <button
+          v-for="m in missions"
+          :key="m.id"
+          class="row"
+          :aria-label="m.label"
+          :aria-pressed="selected === m"
+          @click="selected = m"
+        >
+          <div>
+            {{ m.label
+            }}<small
+              >{{ m.duration }} · {{ m.fixCount }}
+              {{ m.fixCount === 1 ? "fix" : "fixes" }}</small
+            >
+          </div>
+        </button>
+        <p v-if="missions.length">
+          Gold outlines the largest connected group of cells with all six
+          neighbors visited, across all Missions.
         </p>
-        <button autofocus @click="confirmRemoval?.close()">Cancel</button>
-        <button class="danger" @click="removeSelected">Remove from demo</button>
-      </dialog>
-      <div role="status" v-if="removed">
-        {{ removed.mission.name }} removed. <button @click="undo">Undo</button>
-      </div>
-      <p>
-        The gold outline marks the largest connected group of visited cells with
-        all six neighbors visited. It covers all Missions, even when filtered.
-      </p>
-      <button
-        @click="
-          active = false;
-          reset();
-          large = false;
-        "
-      >
-        Exit demo
-      </button>
+      </template>
     </aside>
-  </main>
-  <main v-else>
-    <section>
-      <h1>Demo closed</h1>
-      <p>Explore a sample Universe.</p>
-      <button aria-pressed="true" @click="active = true">Open demo</button>
-    </section>
   </main>
 </template>
 <style>
+html[data-checking-owner] main,
+html[data-checking-owner] dialog,
+html[data-checking-owner] .account > :not(button) {
+  display: none !important;
+}
 .welcome {
   text-align: center;
   padding: 25vh 18px;
@@ -407,9 +321,22 @@ polygon {
 }
 polyline {
   stroke: #3aefff;
-  stroke-width: 2.6;
+  stroke-width: 3;
+  stroke-linecap: round;
   stroke-linejoin: round;
   fill: none;
+}
+.singleton {
+  fill: #fff;
+  stroke: #08121b;
+  stroke-width: 2;
+}
+.selected polyline {
+  stroke: white;
+  stroke-width: 4;
+}
+.field p {
+  padding: 24px;
 }
 footer b {
   color: #65eeff;
@@ -455,10 +382,6 @@ aside nav button {
   display: block;
   margin: 6px 0 0;
 }
-.row span {
-  font: 13px monospace;
-  color: #85a4b8;
-}
 aside p {
   line-height: 1.55;
   margin: 26px 8px;
@@ -468,27 +391,6 @@ aside p {
     grid-template-columns: 1fr;
     gap: 32px;
   }
-}
-.field {
-  position: relative;
-}
-.roads {
-  filter: invert(1) hue-rotate(180deg) saturate(0.38) brightness(1.35);
-  opacity: 0.84;
-}
-.field a,
-.notice {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  color: white;
-  background: #091621eb;
-  padding: 4px 7px;
-  font: 11px sans-serif;
-}
-.notice {
-  top: 0;
-  bottom: auto;
 }
 dialog {
   background: #102230;
@@ -516,9 +418,6 @@ dialog p {
   background: #041424;
   font: 24px monospace;
 }
-.watch small {
-  margin: 0 0 8px;
-}
 input,
 .pair {
   width: 100%;
@@ -538,14 +437,6 @@ input,
 }
 input {
   border: none;
-}
-button.danger {
-  color: #ffb6ae;
-  border: 1px solid #94484d;
-  background: #391d28;
-  padding: 10px 12px;
-  border-radius: 10px;
-  margin: 6px 0;
 }
 footer {
   flex-wrap: wrap;

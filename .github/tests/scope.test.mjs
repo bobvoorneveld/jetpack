@@ -239,6 +239,11 @@ for (const [name, path] of [['pairing', 'docs/pairing'], ['gps', 'firmware/gps']
     expected: Object.fromEntries(['pairing', 'gps', 'wifi', 'web', 'api', 'gateway'].map(key => [key, key === name])),
   }));
 }
+test('shared Grid.swift changes select API verification', () => {
+  const grid = 'apps/ios/Core/JetGrid/Grid.swift';
+  scenario({ initial: [...full, grid], change: [grid], expectE2E: false,
+    expected: { api: true, web: false, gateway: false } });
+});
 for (const [name, opts] of [
   ['workflow changes', { change: ['.github/workflows/example.yml'] }],
   ['manual dispatch', { event: 'workflow_dispatch' }],

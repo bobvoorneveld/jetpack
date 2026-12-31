@@ -4,7 +4,7 @@ On your way home, you notice a street across the canal that is still blank on yo
 
 Jetpack encourages movement and curiosity, not competition. Walk, ride, roll or paddle. The idea is to explore without a car, but you decide which trips count. There are no leaderboards, prescribed routes or streaks to maintain. Everyone starts with a blank map, without historical imports.
 
-**Prototype, not a public release.** The source is open; your map is private. The iPhone app and the round bike computer are being tested. The web dashboard uses sample trips. Connecting the bike computer to Wi-Fi does not yet link it to an account or sync rides.
+**Prototype, not a public release.** The source is open; your map is private. The iPhone app and the round bike computer are being tested. The dashboard draws Missions stored for the signed-in account. A recording kept only on the device will not appear until it has been uploaded and finalized. Connecting to Wi-Fi alone does not link an account or sync rides.
 
 ## Start here
 
@@ -12,7 +12,7 @@ Imagine recording a bike ride. You press Start, take a detour, pause for a ferry
 
 | If you want to… | Start with… |
 | --- | --- |
-| Try the dashboard | [Vue and TypeScript web app](apps/web/README.md) — synthetic Missions and devices |
+| View saved Missions | [Vue and TypeScript web app](apps/web/README.md) — private routes, Sparks and Sectors; requires matching [API](apps/api/README.md) and [gateway](infra/staging/README.md) routes |
 | Understand accounts | [Swift Hummingbird API](apps/api/README.md) — PostgreSQL, email login and passkeys |
 | Explore the electronics | [GPS parser](firmware/gps/README.md) and [Wi-Fi bench](firmware/wifi/README.md) — separate experiments, not a combined release |
 | Follow the prototypes | [iPhone companion](https://github.com/bobvoorneveld/jetpack/pull/71) and [ESP32-S3 replay](https://github.com/bobvoorneveld/jetpack/pull/70) — check the PRs for availability on your branch |

@@ -55,9 +55,13 @@ jobs:
             name=${item%%:*}
             path=${item#*:}
             selected=false
+            paths=("$path" .github/)
+            if [[ "$name" == api ]]; then
+              paths+=(apps/ios/Core/JetGrid/Grid.swift)
+            fi
             if [[ ! -d "$path" ]]; then
               reason='absent from this checkout; no component tests ran'
-            elif git diff --quiet "$base" HEAD -- "$path" .github/; then
+            elif git diff --quiet "$base" HEAD -- "${paths[@]}"; then
               reason='present but unchanged; no component tests ran'
             else
               selected=true

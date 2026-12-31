@@ -34,11 +34,6 @@ const server = createServer({
       if (req.method === "POST") assert.equal(req.headers.origin, origin.origin);
       const reply = await call(req.url, req.headers, req.method, Buffer.concat(chunks));
       res.writeHead(reply.status, reply.headers).end(reply.body);
-    } else if (req.url === "/universe.json") {
-      const reply = await call("/v1/me", { cookie: req.headers.cookie || "" });
-      if (reply.status !== 200) return res.writeHead(401, { "Cache-Control": "no-store" }).end();
-      res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" })
-        .end(readFileSync(new URL("../private/universe.json", import.meta.url)));
     } else if (req.url === "/") {
       res.writeHead(200, { "Content-Type": "text/html", "Cache-Control": "no-store" })
         .end(readFileSync(new URL("../dist/index.html", import.meta.url)));

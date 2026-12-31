@@ -110,7 +110,7 @@ GRANT INSERT (device_id) ON public.sessions TO jetpack_api;
 Use the same trusted TLS gateway, overwritten single `X-Real-IP`, enabled auth configuration and exact `JETPACK_AUTH_ORIGIN` as P4. Both POSTs are anonymous at the gateway. Send only the listed fields as JSON strings (4096-byte maximum); no Authorization, Cookie, Origin, Sec-Fetch-Site, X-Jetpack-Account or X-Jetpack-CSRF, even empty. Never log bodies, signatures or tokens. Binary fields use canonical padded standard Base64. Times are integer Unix seconds.
 
 1. POST `/v1/devices/challenge` with `{"fingerprint":"…"}` (SHA-256 of the enrolled 32-byte Ed25519 public key). HTTP 200 returns `{nonce, audience, expiresAt}`. The random 32-byte nonce is valid for up to 60 seconds. Check the audience against the device's trusted HTTPS origin and use the local key fingerprint. Sign the concatenation of ASCII `jetpack:p3:device-access:v1`, one zero byte, ASCII audience without trailing slash, one zero byte, raw fingerprint, raw nonce and unsigned 64-bit big-endian `expiresAt`. Use single-part Ed25519 detached signing, never the P4 acceptance context.
-2. POST `/v1/devices/token` with `{"nonce":"…","signature":"…"}` (64-byte signature). HTTP 200 returns `{token, expiresAt}` without a cookie. The opaque token is 32 random bytes in **unpadded** standard Base64. Store it privately; only SHA-256 of the exact token text is persisted. The device session lasts up to 15 minutes. It cannot authorize `/v1/me` or user operations. Mission uploads use this bearer; map sync is separate. Unlink revokes device sessions; each consumer must check session expiration, revocation and active owner/device binding on every request.
+2. POST `/v1/devices/token` with `{"nonce":"…","signature":"…"}` (64-byte signature). HTTP 200 returns `{token, expiresAt}` without a cookie. The opaque token is 32 random bytes in **unpadded** standard Base64. Store it privately; only SHA-256 of the exact token text is persisted. The device session lasts up to 15 minutes. It cannot authorize `/v1/me` or user operations. Mission uploads and the separate device discovery read use this bearer. Unlink revokes device sessions; each consumer must check session expiration, revocation and active owner/device binding on every request.
 
 A well-formed, admitted proof spends its matching nonce even on signature failure. PostgreSQL pins the enrollment, owner, fingerprint, audience and deadline. Verification uses libsodium under the shared P4 transaction lock and a device row lock; the deadline is checked again after the session write. Expired challenges are removed on challenge traffic. Request a fresh challenge after denial or an uncertain result. Invalid input/source returns 400; mixed principals, unknown or revoked enrollment, invalid, expired or replayed proofs return 401. This exposes enrollment status to someone who knows a fingerprint, not account details. Each route admits ten well-formed requests per source per rolling minute; challenge issuance also limits each fingerprint to ten. Excess returns 429 with `Retry-After`. P4 storage and uncertain-commit errors apply.
 
@@ -122,7 +122,7 @@ After building, `JETPACK_P3_ONLY=1 python3 -B infra/smoke.py` runs the disposabl
 
 Only an enrolled device can upload a Mission for its own device ID. Both users and devices may sync their owner's discoveries. Historic tracks, deletion and account management require user sessions. These checks do not replace route-specific credential, CSRF or origin checks.
 
-Discovery storage and map sync remain separate work. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
+The device route below additionally requires a device session. There is no separate discovery store. For #20–22, run all reads and writes on the closure's connection, bind `scope.owner` in every query and `scope.device` for device uploads, including conflicts and retries. Never authorize an existing Mission by its request ID alone. Do not retain the scope or perform external side effects inside the transaction.
 
 Ordinary smoke runs a filtered Swift integration test against its disposable TLS database with the application grants, two synthetic owners, multiple devices, revocation and expiry during a write. To run this fixture and the Mission upload checks use `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` from the test environment above. Standalone `swift test -j 2` exercises the policy and skips the database fixture.
 
@@ -137,6 +137,74 @@ GRANT SELECT, INSERT ON public.missions TO jetpack_api;
 `PostgresClient.saveMission` validates a complete [JPMF 1.0 file](../../docs/mission/README.md) and inserts the exact `bytea` and metadata in one scoped transaction. The supplied device ID only constrains authorization. The locked session supplies both stored identities. A collision within that owner inserts nothing, even for a sibling device. `history` loads one original by UUID and decodes it again for a matching user session only. Never log bound values or raw database diagnostics. The upload routes below share this insert; no discovery calculation runs here.
 
 `swift test -j 2 --filter mission` exercises synthetic binary fixtures. Ordinary smoke and `JETPACK_SYNC_ONLY=1 python3 -B infra/smoke.py` also check fresh and populated migrations, byte-for-byte reload through a new client, collisions, access isolation and rollback when the session expires after insertion. Use the disposable environment above, never a deployed database.
+
+## Saved Missions (#36, #7)
+
+Enable email authentication and use the [same-origin TLS gateway](../../infra/staging/README.md#saved-missions-36-7).
+As for device inventory, send the browser session cookie, `X-Jetpack-CSRF: 1` and
+`X-Jetpack-Account: <current account UUID>` from `/v1/me`. If present, `Origin`
+must match the configured origin and `Sec-Fetch-Site` must be `same-origin`.
+No Authorization header, device session, query string or trailing slash.
+
+- `GET /v1/missions` returns `{accountId, missions: [{id, startUtcMs, durationMs, fixCount}]}`.
+  The index uses metadata committed with finalized originals, newest start first
+  (UUID ascending for ties). Times are milliseconds; duration includes pauses.
+  No Missions means an empty array, not demo data.
+  Both reads exclude only the historical upload probe matching **all three**:
+  UUID `12345678-1234-4234-8234-123456789abc`, 294 bytes and SHA-256
+  `aff7ca1d55e6567c07fcbf91218a3dd550e88c345e4fa1a8c614ea5d497341be`.
+  Its detail returns 404. Original storage and upload receipts are unchanged.
+- `GET /v1/missions/<UUID>` decodes the stored JPMF and returns `{accountId, id, segments}`.
+  Each nonempty segment is an ordered array of `[longitude, latitude]` in degrees.
+  Preserve tied fixes and single points. Join neither pauses nor separate Missions.
+  No fixes means `segments: []`.
+
+Responses use `Cache-Control: no-store`. UUIDs use the same uppercase representation
+as `/v1/me`. Discard results if the current account has changed. Missing or stale
+credentials return 401; missing and other owners' originals return the same 404.
+Storage or decoder failure returns 503, not an empty success. No migration or
+additional grants. Do not log paths, credentials, query parameters or tracks.
+
+After building, `JETPACK_UPLOAD_ONLY=1 python3 -B infra/smoke.py` also checks these
+reads before and after finalization, account isolation, ordering and exact paused
+coordinates. For HTTPS upload and readback run `python3 -B infra/staging/device_chain.py`
+from the repository root in the test environment with nginx installed.
+
+## Device discoveries (#66, #22)
+
+Send a literal `GET /v1/device/discoveries` with the P3 `Authorization: Bearer <token>`
+over HTTPS, without cookies, Origin, Sec-Fetch-Site, account or CSRF headers.
+The API requires a live enrolled device and `syncDiscoveries`, not a user session.
+It rechecks authorization before the transaction returns. One owner-scoped query
+reads all finalized originals (including sibling devices), excluding only the
+exact historical probe described above. No open uploads, track data or owner IDs
+appear in the response. No migration or additional grants are required.
+
+HTTP 200 is `application/octet-stream`, `Cache-Control: no-store`. In order:
+
+- ASCII `JPD1`, UInt64 generation, UInt32 Spark count, UInt32 Sector count.
+- Sparks then Sectors, each a unique set strictly ascending by signed `(q, r)`;
+  each pair is Int32 q then Int32 r. All integers are little-endian.
+- Raw 32-byte SHA-256 of all preceding bytes. Authenticate with TLS, not this digest.
+
+Generation is one plus the visible finalized Mission count, including overlapping
+or empty Missions. This assumes append-only storage and unchanged grid semantics.
+A generation is **not** an owner identifier. Never reuse a snapshot or compare
+versions across enrollments, restores or account changes. A future delete/edit or
+reprojection needs a new revision scheme. Reject missing, corrupt, stale or
+partial responses without replacing the last valid map for this enrollment.
+
+The API replays each Mission separately, breaking on segment changes. It compiles
+[the iOS JetGrid source](../ios/Core/JetGrid/Grid.swift) through a relative symlink;
+keep that path available when building. Both layers use inclusive segment clipping.
+401 means unauthorized. Either layer above 4096 cells returns 422 without a map.
+Storage, decoding or replay budget failure returns 503, never an empty replacement.
+Replay checks a seven-second budget between segments of work, not a hard HTTP deadline.
+
+`swift test -j 2 --filter discovery` checks geometry, capacity and wire bytes.
+After building, run `JETPACK_UPLOAD_ONLY=1 python3 -B infra/smoke.py` and the
+[TLS device chain](../../infra/staging/README.md#device-discoveries-66-22).
+These tests use synthetic data, not physical hardware.
 
 ## Incremental Mission upload (#21)
 

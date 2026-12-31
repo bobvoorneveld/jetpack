@@ -10,6 +10,8 @@ func makeApplication(
 ) -> some ApplicationProtocol {
     let router = Router()
     registerMissionUploads(on: router, database: database)
+    registerDiscoveries(on: router, database: database)
+    registerMissionReads(on: router, database: database, auth: lookup == nil ? nil : auth)
     registerPairing(on: router, database: database, auth: lookup == nil ? nil : auth)
     registerEmailAuth(on: router, auth: lookup == nil ? nil : auth)
     registerPasskeys(on: router, database: database, auth: lookup == nil ? nil : auth)

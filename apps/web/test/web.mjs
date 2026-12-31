@@ -5,103 +5,426 @@ import chrome from "@sparticuz/chromium";
 import { mkdirSync } from "node:fs";
 const evidence = process.env.JETPACK_EVIDENCE || ".evidence";
 mkdirSync(evidence, { recursive: true });
-test("inspect the synthetic universe and change layers", async (t) => {
-  const { page } = await staging(t, true);
-  await page.setViewportSize({ width: 1100, height: 740 });
-  const errors = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  assert.deepEqual(errors, []);
-  assert.match(await page.innerText("body"), /Demo/);
-  const click = (name) =>
-    page.getByRole("button", { name, exact: true }).click({ timeout: 1500 });
-  await page.screenshot({ path: `${evidence}/desktop.png` });
-  const count = () => page.locator("polygon.visited").count();
-  const tiles = page.locator(".field image");
-  assert.ok((await tiles.count()) > 0, "missing Groningen basemap");
-  assert.match(
-    await tiles.first().getAttribute("href"),
-    /openstreetmap.org\/14\//,
-  );
-  assert.equal(
-    await page
-      .locator('a[href="https://www.openstreetmap.org/copyright"]')
-      .count(),
-    1,
-  );
-  const sparks = await count();
-  assert.ok(sparks > 0);
-  await click("Sectors");
-  assert.match(
-    await tiles.first().getAttribute("href"),
-    /openstreetmap.org\/13\//,
-  );
-  assert.ok((await count()) > 0 && (await count()) < sparks);
-  await click("Sparks");
-  assert.equal(await count(), sparks);
-  await click("Canal loop");
-  assert.equal(await page.locator("polyline").count(), 1);
-  await click("All Missions");
-  assert.equal(await page.locator("polyline").count(), 3);
-  await page.setViewportSize({ width: 375, height: 720 });
-  await click("Devices");
-  assert.equal(await page.getByText("Pair device").count(), 1);
-  await click("Pair device");
-  await page.fill("aside input", "111111");
-  await click("Check code");
-  assert.match(await page.innerText("body"), /Enter exactly eight digits/);
-  await click("Cancel");
-  await click("iPhone");
-  assert.equal(await page.locator("polyline").count(), 1);
-  assert.ok(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  );
-  await page.screenshot({ path: `${evidence}/mobile.png`, fullPage: true });
-  await click("Exit demo");
-  assert.equal(await count(), 0);
-  assert.doesNotMatch(await page.innerText("body"), /iPhone|Canal loop/);
-  await click("Open demo");
-  assert.equal(await count(), sparks);
-  assert.deepEqual(errors, []);
-});
-for (const recovery of ["switching layers", "reopening the demo", "signing back in"]) {
-  test(`tile warning clears after ${recovery}`, async (t) => {
-    const fixture = await staging(t, true);
-    const { page, button, replies } = fixture;
-    const warning = page.getByText("Map tiles unavailable");
-    // The staging fixture blocks external requests until the tiles recover.
-    await warning.waitFor();
-    await page.route("https://tile.openstreetmap.org/**", (route) =>
-      route.fulfill({
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>',
-      }),
-    );
-    await page.evaluate(() => {
-      const observer = new MutationObserver(() => {
-        for (const tile of document.querySelectorAll(".field image")) {
-          tile.onload = () => tile.setAttribute("data-loaded", "");
-        }
-      });
-      observer.observe(document.body, { childList: true, subtree: true });
-    });
-    if (recovery === "switching layers") {
-      await button("Sectors").click();
-    } else if (recovery === "reopening the demo") {
-      await button("Exit demo").click();
-      await button("Open demo").click();
-    } else {
-      replies.push({ status: 204 }, { status: 204 });
-      await button("Log out").click();
-      await openLogin(fixture);
-      await button("Sign in").click();
-    }
-    await page.locator(".field image[data-loaded]").first().waitFor();
-    await page.locator(".field image:not([data-loaded])").first().waitFor({ state: "detached" });
-    assert.equal(await warning.count(), 0);
+const owner = "aaaaaaaa-1111-4111-8111-111111111111";
+const other = "bbbbbbbb-2222-4222-8222-222222222222";
+const first = "cccccccc-1111-4111-8111-111111111111";
+const second = "dddddddd-2222-4222-8222-222222222222";
+const index = [
+  { id: first, startUtcMs: 86400000, durationMs: 65000, fixCount: 3 },
+  { id: second, startUtcMs: 0, durationMs: 3000, fixCount: 2 },
+];
+const tracks = {
+  [first]: [[[1, 1], [1.001, 1.001]], [[1.03, 1.02]]],
+  [second]: [[[1.04, 1.04], [1.041, 1.041]]],
+};
+function saved(route) {
+  const request = route.request();
+  const accountId = request.headers()["x-jetpack-account"]?.toUpperCase();
+  const id = new URL(request.url()).pathname.split("/")[3]?.toLowerCase();
+  return route.fulfill({ json: id
+    ? { accountId, id: id.toUpperCase(), segments: tracks[id] }
+    : { accountId, missions: accountId === owner.toUpperCase() ? index : index.slice(1) },
   });
 }
+const firstLabel = "Mission 1 · 1970-01-02 00:00:00 UTC";
+const replacementLabel = "Mission 1 · 1970-01-01 00:00:00 UTC";
+test("private map draws only owner segments and isolates a selected Mission", async (t) => {
+  const { page, button, reads, external } = await staging(t, true);
+  assert.deepEqual(reads, ["/v1/missions", `/v1/missions/${first}`, `/v1/missions/${second}`]
+    .map(path => ["GET", path, "1", owner, undefined]));
+  assert.deepEqual(external, []);
+  assert.doesNotMatch(await page.innerText("body"), /demo|Canal loop|Remove Mission/i);
+  assert.match(await page.innerText("aside"), /1:05 · 3 fixes/);
+  assert.equal(await page.locator("polyline").count(), 2);
+  assert.equal(await page.locator("circle.singleton").count(), 1);
+  await button(firstLabel).click();
+  assert.equal(await button(firstLabel).getAttribute("aria-pressed"), "true");
+  const path = page.locator("polyline");
+  assert.equal(await path.count(), 1);
+  const points = await path.evaluate(el => Array.from(el.points, p => [p.x, p.y]));
+  assert.equal(points.length, 2);
+  assert.ok(points[1][0] > points[0][0] && points[1][1] < points[0][1]);
+  assert.equal(await page.locator("circle.singleton").count(), 1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.screenshot({path: `${evidence}/mobile.png`, fullPage: true});
+  await page.setViewportSize({ width: 1100, height: 740 });
+  await button("All Missions").click();
+  assert.equal(await path.count(), 2);
+  await page.screenshot({path: `${evidence}/desktop.png`});
+  await button("Devices").click();
+  await button("Pair device").click();
+  await page.fill("aside input", "111111");
+  await button("Check code").click();
+  assert.match(await page.innerText("body"), /Enter exactly eight digits/);
+  await button("Cancel").click();
+  assert.deepEqual(external, []);
+});
+
+test("Mission timestamps beyond Date range leave both routes available", async (t) => {
+  const { page, button } = await staging(t, true);
+  const missions = index.map((entry, i) => ({ ...entry, startUtcMs: i ? 8640000000000001 : null }));
+  await page.route("**/v1/missions", route => route.fulfill({
+    contentType: "application/json",
+    body: JSON.stringify({ accountId: owner, missions }).replace("null", "9223372036854775807"),
+  }));
+  await button("Refresh Missions").click();
+  await page.getByText("Loading Missions…").waitFor({ state: "hidden" });
+  assert.equal(await page.locator("polyline").count(), 2);
+  for (const n of [1, 2]) await button(`Mission ${n} · Start time unavailable`).click();
+  assert.equal(await page.locator("polyline").count(), 1);
+});
+
+test("empty Mission list replaces the private map without losing device access", async (t) => {
+  const { page, button } = await staging(t, true);
+  await page.route("**/v1/missions", route => route.fulfill({ json: { accountId: owner, missions: [] } }));
+  await button("Refresh Missions").click();
+  await page.getByText("No saved Missions yet.").waitFor();
+  assert.equal(await page.locator("polyline, polygon, .row").count(), 0);
+  await button("Devices").click();
+  await page.getByText("No paired devices.").waitFor();
+});
+
+test("a failed or inconsistent read never exposes a partial map; refresh can recover", async (t) => {
+  const { page, button } = await staging(t, true);
+  const detail = { accountId: owner, id: second, segments: tracks[second] };
+  for (const [path, reply] of [
+    ["", { status: 403 }],
+    ["", { json: { accountId: other, missions: index } }],
+    ["", { json: { accountId: owner, missions: [null] } }],
+    ["", { json: { accountId: owner, missions: [index[0], {...index[0], id: first.toUpperCase()}] } }],
+    ["", { json: { accountId: owner, missions: [{...index[0], durationMs: -1}] } }],
+    [`/${second}`, { status: 500 }],
+    [`/${second}`, { json: {...detail, accountId: other} }],
+    [`/${second}`, { json: {...detail, id: first} }],
+    [`/${second}`, { json: {...detail, segments: [[[1, 2]]]} }],
+    [`/${second}`, { json: {...detail, segments: [[[1, 2], [181, 2]]]} }],
+    [`/${second}`, { json: {...detail, segments: [[[1, 2], [1]]]} }],
+    [`/${second}`, { contentType: "application/json", body: `{"accountId":"${other}",${JSON.stringify(detail).slice(1)}` }],
+  ]) {
+    await page.route(`**/v1/missions${path}`, route => route.fulfill(reply), { times: 1 });
+    const response = page.waitForResponse(`**/v1/missions${path}`);
+    await button("Refresh Missions").click();
+    await response;
+    await page.getByText("Could not load Missions.").waitFor();
+    assert.equal(await page.locator("polyline, polygon, .row").count(), 0);
+    assert.ok(await button("Devices").isVisible());
+  }
+  await button("Refresh Missions").click();
+  await button(firstLabel).waitFor();
+  await page.route(`**/v1/missions/${first}`, route => route.fulfill({status: 401}));
+  await button("Refresh Missions").click();
+  await button("Sign in").waitFor();
+  assert.equal(await page.locator("main").count(), 0);
+});
+
+test("Mission budget rejects aggregate streamed bytes before parsing the excess body", async (t) => {
+  const { page, button } = await staging(t, true);
+  await page.evaluate(({ owner, tracks }) => {
+    const original = window.fetch, parse = JSON.parse;
+    window.largeParses = 0;
+    JSON.parse = (text, ...args) => {
+      if (text.length >= 8 * 1024 * 1024) window.largeParses++;
+      return parse(text, ...args);
+    };
+    window.fetch = async (url, options) => {
+      const id = url.split("/").at(-1);
+      if (!tracks[id]) return original(url, options);
+      const detail = JSON.stringify({ accountId: owner, id, segments: tracks[id] });
+      return new Response(detail.padEnd(8 * 1024 * 1024), {
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+  }, { owner, tracks });
+  await button("Refresh Missions").click();
+  await page.locator(".row, [role=alert]").first().waitFor();
+  assert.ok(await page.evaluate(() => window.largeParses <= 1));
+  assert.ok(await page.getByText("Could not load Missions.").isVisible());
+});
+
+test("Mission deadline aborts a stalled detail before the overall timeout", async (t) => {
+  const { page, button } = await staging(t, true);
+  await page.route("**/v1/missions", route => route.fulfill({ json: { accountId: owner, missions: [index[0]] } }));
+  await page.clock.install();
+  await holdResponse(page, `/v1/missions/${first}`);
+  await button("Refresh Missions").click();
+  await page.waitForFunction(() => window.__release);
+  await page.clock.fastForward(16000);
+  assert.ok(await page.getByText("Could not load Missions.").isVisible());
+  assert.ok(await releaseResponse(page));
+  await page.getByText("Could not load Missions.").waitFor();
+});
+
+test("Mission loading keeps Devices usable", async (t) => {
+  const { page, button } = await staging(t, true);
+  await holdResponse(page, "/v1/missions");
+  await button("Refresh Missions").click();
+  await page.waitForFunction(() => window.__release);
+  assert.ok(await button("Devices").isVisible());
+  await button("Devices").click();
+  await page.getByText("No paired devices.").waitFor();
+  await releaseResponse(page);
+  await page.locator("polyline").first().waitFor();
+  assert.ok(await button("Pair device").isVisible());
+});
+
+test("Mission pool loads 300 recordings at 200 ms each in list order", async (t) => {
+  const { page, button } = await staging(t, true);
+  const missions = Array.from({ length: 300 }, (_, i) => ({
+    ...index[0], id: `${first.slice(0, -4)}${String(i).padStart(4, '0')}`,
+  }));
+  await page.route("**/v1/missions", route => route.fulfill({ json: { accountId: owner, missions } }));
+  let active = 0, peak = 0;
+  const starts = [];
+  await page.route("**/v1/missions/*", async route => {
+    starts.push(performance.now());
+    const id = route.request().url().split("/").at(-1);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setTimeout(resolve, id === missions[0].id ? 350 : 200));
+    active--;
+    await route.fulfill({ json: { accountId: owner, id, segments: tracks[first] } });
+  });
+  await button("Refresh Missions").click();
+  await page.getByText("Loading Missions…").waitFor();
+  await page.waitForTimeout(1300);
+  assert.ok(starts.length <= 20, `burst of ${starts.length} in 1.3 seconds`);
+  assert.ok(peak > 1 && peak <= 4, `peak ${peak}`);
+  await button(firstLabel).waitFor({ timeout: 50000 });
+  assert.equal(await page.locator(".row").count(), 301);
+  assert.equal(await page.locator(".row").nth(1).getAttribute("aria-label"), firstLabel);
+  assert.ok(peak <= 4);
+  assert.equal(starts.length, 300);
+  assert.ok(starts.every((time, i) => i < 16 || time - starts[i - 16] >= 1000));
+});
+
+test("Mission 429 backs off and retries, but stops on persistent throttling", async (t) => {
+  const { page, button } = await staging(t, true);
+  const attempts = [];
+  await page.route(`**/v1/missions/${second}`, route => {
+    attempts.push(performance.now());
+    if (attempts.length === 2) return saved(route);
+    return route.fulfill({ status: 429, headers: { "Retry-After": "1" } });
+  });
+  await button("Refresh Missions").click();
+  await button(firstLabel).waitFor({ timeout: 5000 });
+  assert.ok(attempts[1] - attempts[0] >= 950);
+  await button("Refresh Missions").click();
+  await page.getByText("Could not load Missions.").waitFor({ timeout: 6500 });
+  assert.equal(attempts.length, 5);
+  assert.equal(await page.locator("polyline, .row").count(), 0);
+});
+
+for (const event of ["focus", "visibilitychange"]) {
+  test(`Mission cooldown survives same-owner ${event}`, async (t) => {
+    const { page, button } = await staging(t, true);
+    const starts = [];
+    await page.route("**/v1/missions", route => {
+      starts.push(performance.now());
+      if (starts.length === 1) return route.fulfill({ status: 429, headers: { "Retry-After": "2" } });
+      return saved(route);
+    });
+    const rejected = page.waitForResponse("**/v1/missions");
+    await button("Refresh Missions").click();
+    await rejected;
+    await page.waitForTimeout(100);
+    const checked = page.waitForResponse("**/v1/me");
+    await page.evaluate(event => (event === "focus" ? window : document).dispatchEvent(new Event(event)), event);
+    await checked;
+    await button(firstLabel).waitFor({ timeout: 4000 });
+    assert.equal(starts.length, 2);
+    assert.ok(starts[1] - starts[0] >= 2000);
+  });
+}
+
+test("Mission 429 backoff is cancelled on logout", async (t) => {
+  const { page, button, replies } = await staging(t, true);
+  await page.clock.install();
+  let attempts = 0;
+  await page.route("**/v1/missions", route => {
+    attempts++;
+    return route.fulfill({ status: 429 });
+  });
+  const response = page.waitForResponse("**/v1/missions");
+  await button("Refresh Missions").click();
+  await response;
+  await page.clock.fastForward(250);
+  assert.ok(await page.getByText("Loading Missions…").isVisible());
+  replies.push({ status: 204 });
+  await button("Log out").click();
+  await button("Sign in").waitFor();
+  await page.clock.fastForward(5000);
+  assert.equal(attempts, 1);
+});
+
+test("Mission refresh expires when final identity verification ignores abort", async (t) => {
+  const { page, button } = await staging(t, true);
+  await page.clock.install();
+  await holdResponse(page, "/v1/me");
+  await button("Refresh Missions").click();
+  await page.waitForFunction(() => window.__release);
+  await page.clock.fastForward(61000);
+  assert.ok(await page.getByText("Could not load Missions.").isVisible());
+  assert.ok(await releaseResponse(page));
+  assert.equal(await page.locator("polyline, .row").count(), 0);
+  await button("Refresh Missions").click();
+  await button(firstLabel).waitFor();
+});
+
+test("Mission detail rechecks the cookie before display without focus", async (t) => {
+  const { page, button } = await staging(t, true);
+  await holdResponse(page, `/v1/missions/${second}`);
+  await button("Refresh Missions").click();
+  await page.waitForFunction(() => window.__release);
+  assert.equal(await page.locator("polyline, polygon, .row").count(), 0);
+  await page.route("**/v1/me", route => route.fulfill({ json: { id: other } }));
+  await releaseResponse(page);
+  await button(replacementLabel).waitFor();
+  assert.equal(await button(firstLabel).count(), 0);
+});
+
+
+test("Sparks and Sectors count independent coverage without bridging pauses or trips", async (t) => {
+  const { page, button, reads } = await staging(t, true);
+  const cells = page.locator("polygon.visited");
+  assert.equal(await cells.count(), 5);
+  assert.match(await page.innerText("footer"), /5 Sparks visited/);
+  assert.match(await page.innerText(".field"), / m| km/);
+  await button(firstLabel).click();
+  assert.equal(await cells.count(), 4);
+  await button("Sectors").click();
+  assert.equal(await cells.count(), 2);
+  await button("All Missions").click();
+  assert.equal(await cells.count(), 3);
+  assert.match(await page.innerText("footer"), /3 Sectors visited/);
+  assert.equal(reads.length, 3);
+});
+
+test("Galaxy draws exactly the ten exterior edges of two adjacent core cells", async (t) => {
+  const { page, button } = await staging(t, true);
+  const width = 360 / (15247 * 8);
+  const north = Math.asinh(Math.tan(53.21938073 * Math.PI / 180));
+  const segments = [-1, 0, 1].flatMap(r => {
+    const lat = Math.atan(Math.sinh(north - r * Math.sqrt(0.75) * width * Math.PI / 180)) * 180 / Math.PI;
+    return (r ? [-0.5, 0.5, 1.5] : [-1, 0, 1, 2]).map(x => [[6.56821468 + x * width, lat]]);
+  });
+  await page.route("**/v1/missions", route => route.fulfill({ json: {
+    accountId: owner, missions: [{ ...index[0], fixCount: segments.length }],
+  }}));
+  await page.route(`**/v1/missions/${first}`, route => route.fulfill({ json: { accountId: owner, id: first, segments } }));
+  await button("Refresh Missions").click();
+  const path = await page.locator(".cluster").getAttribute("d");
+  assert.match(await page.innerText("footer"), /Galaxy · 2/);
+  const rings = await page.locator("polygon.visited").evaluateAll(cells => cells
+    .filter(cell => cell.isPointInFill(new DOMPoint(350, 260)) || cell.isPointInFill(new DOMPoint(450, 260)))
+    .map(cell => cell.getAttribute("points").split(" ").slice(0, 6)));
+  assert.equal(rings.length, 2);
+  const edges = vertices => vertices.map((a, i) => [a, vertices[(i + 1) % vertices.length]].sort().join(":"));
+  const all = rings.flatMap(edges);
+  const exterior = all.filter(edge => all.indexOf(edge) === all.lastIndexOf(edge));
+  assert.equal(exterior.length, 10);
+  assert.match(path, /^M.*Z$/);
+  assert.deepEqual(edges(path.slice(1, -1).split(" ")).sort(), exterior.sort());
+});
+
+test("Galaxy outline and totals use all saved Missions, even when filtered", async (t) => {
+  const { page, button } = await staging(t, true);
+  const segments = Array.from({length: 21}, (_,i) => [[1,1+i/1000],[1.02,1+i/1000]]);
+  await page.route("**/v1/missions", route => route.fulfill({ json: {
+    accountId: owner, missions: [{...index[0], fixCount: 42}, index[1]],
+  }}));
+  await page.route(`**/v1/missions/${first}`, route => route.fulfill({ json: { accountId: owner, id: first, segments } }));
+  await button("Refresh Missions").click();
+  await button(firstLabel).waitFor();
+  const core = page.locator(".cluster");
+  assert.equal(await core.count(), 1);
+  assert.match(await page.innerText("footer"), /Galaxy · 42/);
+  await button("Mission 2 · 1970-01-01 00:00:00 UTC").click();
+  assert.match(await page.innerText("footer"), /Galaxy · 42/);
+  assert.equal(await page.locator("polyline").count(), 1);
+  await button("Sectors").click();
+  assert.match(await page.innerText("footer"), /Galaxy · 0/);
+  assert.equal(await core.count(), 0);
+});
+
+test("grid work limits do not crash the page or suppress the other layer", async (t) => {
+  const { page, button } = await staging(t, true);
+  const errors = [];
+  page.on("pageerror", () => errors.push("runtime error"));
+  await page.route(`**/v1/missions/${second}`, route => route.fulfill({ json: {
+    accountId: owner, id: second, segments: [[[-100, 0], [100, 0]]],
+  }}));
+  await button("Refresh Missions").click();
+  await button(firstLabel).waitFor();
+  assert.match(await page.innerText(".field"), /too large/);
+  assert.equal(await page.locator("polygon").count(), 0);
+  await button("Sectors").click();
+  assert.match(await page.innerText("footer"), /Sectors visited/);
+  assert.deepEqual(errors, []);
+});
+
+for (const event of ["focus", "visibilitychange"]) {
+  test(`foreground ${event} masks private content synchronously until replacement`, async (t) => {
+    const { page, button } = await staging(t, true);
+    await button("Devices").click();
+    await page.getByText("No paired devices.").waitFor();
+    await button("Pair device").click();
+    await page.route("**/v1/me", route => route.fulfill({ json: { id: other } }));
+    await holdResponse(page, "/v1/me");
+    const visible = await page.evaluate(event => {
+      (event === "focus" ? window : document).dispatchEvent(new Event(event));
+      return [...document.querySelectorAll("main, polyline, aside, dialog[open]")]
+        .filter(el => el.checkVisibility()).map(el => el.tagName);
+    }, event);
+    assert.deepEqual(visible, []);
+    await page.waitForFunction(() => window.__release);
+    assert.equal(await page.locator("main:visible, dialog[open]:visible").count(), 0);
+    await releaseResponse(page);
+    await button(replacementLabel).waitFor();
+    assert.equal(await button(firstLabel).count(), 0);
+  });
+}
+
+test("foreground cancels stalled Mission work immediately and resumes after verification", async (t) => {
+  const { page, button } = await staging(t, true);
+  await holdResponse(page, `/v1/missions/${first}`);
+  await button("Refresh Missions").click();
+  await page.waitForFunction(() => window.__release);
+  let pending;
+  await page.route("**/v1/me", route => { pending = route; }, { times: 1 });
+  const verification = page.waitForRequest("**/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await verification;
+  assert.ok(await releaseResponse(page));
+  assert.equal(await page.locator("main:visible").count(), 0);
+  await pending.fulfill({ json: { id: owner } });
+  await button(firstLabel).waitFor();
+});
+
+test("foreground timeout clears the session even if fetch ignores abort", async (t) => {
+  const { page, button } = await staging(t, true);
+  await page.clock.install();
+  await holdResponse(page, "/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => window.__release);
+  await page.clock.fastForward(11000);
+  assert.ok(await button("Sign in").isVisible());
+  assert.ok(await releaseResponse(page));
+  assert.equal(await page.locator("main").count(), 0);
+});
+
+test("account UUID capitalization alone preserves Mission and layer selection", async (t) => {
+  const { page, button, reads } = await staging(t, true);
+  await button(firstLabel).click();
+  await button("Sectors").click();
+  await page.route("**/v1/me", route => route.fulfill({ json: { id: owner.toUpperCase() } }));
+  await holdResponse(page, "/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => window.__release);
+  await releaseResponse(page);
+  assert.equal(await button(firstLabel).getAttribute("aria-pressed"), "true");
+  assert.equal(await button("Sectors").getAttribute("aria-pressed"), "true");
+  assert.equal(reads.length, 3);
+});
+
 // Synthetic same-origin API fixtures, not a live staging integration.
 async function staging(t, session = false) {
   const browser = await chromium.launch({
@@ -115,10 +438,11 @@ async function staging(t, session = false) {
   const posts = [];
   const replies = [];
   const inventory = { requests: [], reply: { json: { devices: [] } } };
+  const reads = [], external = [];
   await page.route("**/*", (route) => {
     const request = route.request();
     const url = new URL(request.url());
-    if (url.origin !== origin) return route.abort();
+    if (url.origin !== origin) { external.push(url.origin); return route.abort(); }
     if (url.pathname === "/")
       return route.fulfill({
         path: new URL("../dist/index.html", import.meta.url).pathname,
@@ -126,7 +450,7 @@ async function staging(t, session = false) {
     if (url.pathname === "/v1/me" && request.method() === "GET") {
       return route.fulfill(
         session
-          ? { status: 200, json: { id: "fixture-user" } }
+          ? { status: 200, json: { id: owner } }
           : { status: 401 },
       );
     }
@@ -138,10 +462,12 @@ async function staging(t, session = false) {
       ]);
       return route.fulfill(inventory.reply);
     }
-    if (url.pathname === "/universe.json")
-      return route.fulfill({
-        path: new URL("../private/universe.json", import.meta.url).pathname,
-      });
+    if (url.pathname.startsWith("/v1/missions")) {
+      const headers = request.headers();
+      reads.push([request.method(), url.pathname + url.search, headers["x-jetpack-csrf"],
+        headers["x-jetpack-account"], headers.authorization]);
+      return saved(route);
+    }
     const headers = request.headers();
     posts.push([
       request.method(),
@@ -159,7 +485,7 @@ async function staging(t, session = false) {
   await page.goto(origin);
   if (session) await page.locator(".field").waitFor();
   const button = (name) => page.getByRole("button", { name, exact: true });
-  return { page, button, posts, replies, inventory };
+  return { page, button, posts, replies, inventory, reads, external };
 }
 const post = (action, body) => [
   "POST",
@@ -169,12 +495,10 @@ const post = (action, body) => [
   body,
 ];
 
-test("restore a staging session without replacing the synthetic demo", async (t) => {
+test("restore a staging session and retry failed logout", async (t) => {
   const { page, button, posts, replies } = await staging(t, true);
   await page.getByText("Signed in", { exact: true }).waitFor();
-  assert.match(await page.innerText("header"), /synthetic demo/i);
-  assert.equal(await page.locator("polyline").count(), 3);
-  await button("Exit demo").click();
+  assert.equal(await page.locator("polyline").count(), 2);
   assert.doesNotMatch(await page.innerText("body"), /Signed out/);
   replies.push({ status: 503 }, { status: 204 });
   await button("Log out").click();
@@ -186,9 +510,7 @@ test("restore a staging session without replacing the synthetic demo", async (t)
 for (const event of ["focus", "visibilitychange"]) {
   test(`expired session on ${event} clears private state and account controls`, async (t) => {
     const { page, button, replies } = await staging(t, true);
-    await button("Canal loop").click();
-    await button("Remove Mission").click();
-    await button("Remove from demo").click();
+    await button(firstLabel).click();
     await button("Devices").click();
     await button("Pair device").click();
     await page.route("**/v1/me", (route) => route.fulfill({ status: 401 }));
@@ -197,16 +519,14 @@ for (const event of ["focus", "visibilitychange"]) {
     }, event);
     await button("Sign in").waitFor();
     assert.equal(await page.locator(".field, aside, polyline, dialog[open]").count(), 0);
-    assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Signed in|Explorer 01/);
+    assert.doesNotMatch(await page.innerText("body"), /1970-01-02|Signed in|Explorer 01/);
   });
 }
 
 for (const event of ["focus", "visibilitychange"]) {
   test(`account identity replacement on ${event} clears private state before loading the new account`, async (t) => {
     const { page, button, replies } = await staging(t, true);
-    await button("Canal loop").click();
-    await button("Remove Mission").click();
-    await button("Remove from demo").click();
+    await button(firstLabel).click();
     await button("Sectors").click();
     await button("Devices").click();
     await lookup({ page, button, replies }, invitation());
@@ -214,22 +534,23 @@ for (const event of ["focus", "visibilitychange"]) {
     await button("Add passkey").click();
     await page.getByLabel("Current password").fill(credentials.password);
     let universe;
-    await page.route("**/universe.json", (route) => { universe = route; });
-    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+    await page.route("**/v1/missions", (route) => { universe = route; });
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
     await page.evaluate((event) => {
       (event === "focus" ? window : document).dispatchEvent(new Event(event));
     }, event);
-    await page.getByText("Sign in to explore your map.").waitFor();
-    assert.equal(await page.locator(".field, aside, polyline, dialog[open], input[type=password]").count(), 0);
-    assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Explorer 01|Passkey added/);
+    await page.getByText("Loading Missions…").waitFor();
+    assert.equal(await page.locator(".field, aside section, aside .row, polyline, dialog[open], input[type=password]").count(), 0);
+    assert.ok(await button("Devices").isVisible());
+    assert.doesNotMatch(await page.innerText("body"), /1970-01-02|Explorer 01|Passkey added/);
     assert.ok(universe, "replacement identity must request its own Universe");
-    await universe.fulfill({ path: new URL("../private/universe.json", import.meta.url).pathname });
+    await saved(universe);
     await page.locator(".field").waitFor();
     assert.equal(await button("Sparks").getAttribute("aria-pressed"), "true");
-    assert.ok(await button("Canal loop").isVisible());
-    assert.equal(await button("Undo").count(), 0);
+    assert.ok(await button(replacementLabel).isVisible());
     await button("Devices").click();
-    assert.equal(await button("Explorer 01").count(), 0);
+    await page.getByText("No paired devices.", { exact: true }).waitFor();
+    assert.equal(await page.locator("aside bdi").filter({ hasText: /^Explorer 01$/ }).count(), 0);
   });
 }
 
@@ -248,22 +569,18 @@ for (const method of ["password", "passkey"]) {
       await button("Sign in").click();
     }
     await page.locator(".field").waitFor();
-    await button("Canal loop").click();
-    await button("Remove Mission").click();
-    await button("Remove from demo").click();
-    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+    await button(firstLabel).click();
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await button("Canal loop").waitFor();
-    assert.equal(await button("Undo").count(), 0);
+    await button(replacementLabel).waitFor();
+    assert.equal(await button(firstLabel).count(), 0);
   });
 }
 
-test("explicit logout clears Mission edits, pairing and filters before signing back in", async (t) => {
+test("explicit logout clears Mission selection, pairing and filters before signing back in", async (t) => {
   const fixture = await staging(t, true);
   const { page, button, replies } = fixture;
-  await button("Canal loop").click();
-  await button("Remove Mission").click();
-  await button("Remove from demo").click();
+  await button(firstLabel).click();
   await button("Devices").click();
   await lookup({ page, button, replies }, invitation());
   await button("Cancel").click();
@@ -272,14 +589,15 @@ test("explicit logout clears Mission edits, pairing and filters before signing b
   await button("Log out").click();
   await button("Sign in").waitFor();
   assert.equal(await page.locator("aside, .field, polyline").count(), 0);
-  assert.doesNotMatch(await page.innerText("body"), /Canal loop|Undo|Explorer 01/);
+  assert.doesNotMatch(await page.innerText("body"), /1970-01-02|Explorer 01/);
   await openLogin(fixture);
   await button("Sign in").click();
   await page.locator(".field").waitFor();
   assert.equal(await button("Sparks").getAttribute("aria-pressed"), "true");
-  assert.ok(await button("Canal loop").isVisible());
+  assert.ok(await button(firstLabel).isVisible());
   await button("Devices").click();
-  assert.equal(await button("Explorer 01").count(), 0);
+  await page.getByText("No paired devices.", { exact: true }).waitFor();
+  assert.equal(await page.locator("aside bdi").filter({ hasText: /^Explorer 01$/ }).count(), 0);
 });
 
 // Hold a completed response to exercise late continuations even when abort can
@@ -317,7 +635,7 @@ test("a focus recheck supersedes initial restore without leaving account control
   let checks = 0;
   await page.route("**/v1/me", (route) => {
     if (++checks === 1) { first = route; return; }
-    return route.fulfill({ json: { id: "fixture-user" } });
+    return route.fulfill({ json: { id: owner } });
   });
   const requested = page.waitForRequest("**/v1/me");
   await page.reload();
@@ -344,7 +662,7 @@ test("late session restore cannot revive a logged-out account", async (t) => {
   assert.equal(cancelled, true, "logout aborts prior session requests");
 });
 
-for (const path of ["/universe.json"]) {
+for (const path of ["/v1/missions", `/v1/missions/${first}`]) {
   test(`session loss cancels ${path} and ignores its late success`, async (t) => {
     const fixture = await staging(t);
     const { page, button, replies } = fixture;
@@ -371,27 +689,27 @@ test("account identity replacement cancels a pending Universe and ignores its la
   const { page, button, replies } = fixture;
   let releaseNew;
   let requests = 0;
-  await page.route("**/universe.json", (route) => {
-    if (++requests === 1) return route.fulfill({ json: [{ name: "old-account-only", device: "old-device", track: [[0, 0]] }] });
+  await page.route("**/v1/missions", (route) => {
+    if (++requests === 1) return saved(route);
     releaseNew = route;
   });
   // Hold only the first response so a cancelled response can still finish late.
-  await holdResponse(page, "/universe.json");
+  await holdResponse(page, "/v1/missions");
   replies.push({ status: 204 });
   await openLogin(fixture);
   await button("Sign in").click();
   await page.waitForFunction(() => window.__release);
-  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "third-account" } }));
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.getByText("Sign in to explore your map.").waitFor();
+  await page.getByText("Loading Missions…").waitFor();
   const cancelled = await releaseResponse(page);
   assert.equal(cancelled, true, "identity replacement aborts the old Universe request");
-  assert.equal(await button("old-account-only").count(), 0);
+  assert.equal(await button(firstLabel).count(), 0);
   assert.equal(await page.locator(".field").count(), 0);
   assert.ok(releaseNew);
-  await releaseNew.fulfill({ json: [{ name: "new-account-only", device: "new-device", track: [[1, 1]] }] });
-  await button("new-account-only").waitFor();
-  assert.equal(await button("old-account-only").count(), 0);
+  await saved(releaseNew);
+  await button(replacementLabel).waitFor();
+  assert.equal(await button(firstLabel).count(), 0);
 });
 
 test("account identity replacement cancels pending passkey registration verification", async (t) => {
@@ -402,7 +720,7 @@ test("account identity replacement cancels pending passkey registration verifica
   await page.getByLabel("Current password").fill(credentials.password);
   await button("Continue").click();
   await page.waitForFunction(() => window.__release);
-  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement-user" } }));
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await page.waitForFunction(() => !document.querySelector("dialog[open]"));
   assert.equal(await releaseResponse(page), true, "old-account verification is aborted");
@@ -463,27 +781,6 @@ test("late passkey verification cannot revive an expired session or success noti
   assert.equal(cancelled, true);
   assert.ok(await button("Sign in").isEnabled());
 });
-
-for (const [label, payload] of [
-  ["missing track", [{ name: "synthetic-malformed" }]],
-  ["null Mission", [null]],
-  ["invalid device", [{ name: "synthetic", device: {}, track: [] }]],
-  ["short tuple", [{ name: "synthetic", device: "fixture", track: [[0]] }]],
-]) {
-  test(`malformed Universe (${label}) fails closed without rendering or crashing`, async (t) => {
-    const fixture = await staging(t);
-    const { page, button, replies } = fixture;
-    const errors = [];
-    page.on("pageerror", (error) => errors.push(error.message));
-    await page.route("**/universe.json", (route) => route.fulfill({ json: payload }));
-    replies.push({ status: 204 });
-    await openLogin(fixture);
-    await button("Sign in").click();
-    await page.getByText("Session unavailable. Reload to try again.").waitFor();
-    assert.equal(await page.locator(".field, aside, polyline").count(), 0);
-    assert.deepEqual(errors, []);
-  });
-}
 
 const credentials = { email: "pilot@example.test", password: "fixture-only" };
 test("sign-in form appears only on demand with stable, labelled fields on reopen", async (t) => {
@@ -576,7 +873,7 @@ async function openLogin({ page, button }) {
   assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth));
   return dialog;
 }
-test("login retries rejected credentials and keeps the demo open", async (t) => {
+test("login retries rejected credentials and keeps the map open", async (t) => {
   const fixture = await staging(t);
   const { page, posts, replies, button } = fixture;
   replies.push(
@@ -594,7 +891,7 @@ test("login retries rejected credentials and keeps the demo open", async (t) => 
   await page.locator(".field").waitFor();
   await page.screenshot({ path: `${evidence}/signed-in.png` });
   assert.match(await page.innerText("header"), /Signed in/);
-  assert.equal(await page.locator("polyline").count(), 3);
+  assert.equal(await page.locator("polyline").count(), 2);
   assert.deepEqual(posts, [
     post("login", credentials),
     post("login", credentials),
@@ -666,26 +963,10 @@ test("guests receive no missions, controls or map requests", async (t) => {
       () =>
         performance
           .getEntriesByType("resource")
-          .filter((e) => /universe.json|openstreetmap/.test(e.name)).length,
+          .filter((e) => /missions|universe.json|openstreetmap/.test(e.name)).length,
     ),
     0,
   );
-});
-test("removing a sample Mission requires explicit confirmation", async (t) => {
-  const { page, button } = await staging(t, true);
-  await button("Canal loop").click();
-  assert.equal(await button("Remove Mission").count(), 1);
-  await button("Remove Mission").click();
-  const modal = page.getByRole("dialog");
-  assert.match(await modal.innerText(), /Canal loop/);
-  await modal.getByText("Cancel").click();
-  assert.equal(await page.locator("polyline").count(), 1);
-  await button("Remove Mission").click();
-  await modal.getByText("Remove from demo").click();
-  assert.equal(await button("Canal loop").count(), 0);
-  assert.equal(await page.locator("polyline").count(), 2);
-  await button("Undo").click();
-  assert.equal(await page.locator("polyline").count(), 3);
 });
 async function register(t) {
   const fixture = await staging(t, true);
@@ -742,9 +1023,6 @@ function checkClient(credential, type, challenge) {
   assert.equal(data.challenge, challenge);
   assert.equal(data.origin, "https://jetpack.test");
 }
-test("register a discoverable passkey with current password", async (t) => {
-  await register(t);
-});
 const passkeyLogin = "Sign in with passkey";
 const requestOptions = {
   rpId: "jetpack.test",
@@ -847,7 +1125,7 @@ for (const stage of ["options", "verify"]) {
       let checks = 0;
       await page.route("**/v1/me", (route) => {
         checks++;
-        return route.fulfill(expired ? { status: 401 } : { json: { id: "fixture-user" } });
+        return route.fulfill(expired ? { status: 401 } : { json: { id: owner } });
       });
       if (stage === "verify") replies.push({ json: { options: creationOptions, challengeId: "retry" } });
       replies.push({ status: 401 });
@@ -869,7 +1147,7 @@ for (const stage of ["options", "verify"]) {
   }
 }
 
-test("rejected assertion never reloads private demo", async (t) => {
+test("rejected assertion never reloads private map", async (t) => {
   const { page, button, replies, posts } = await register(t);
   replies.push(
     { status: 204 },
@@ -887,15 +1165,23 @@ test("rejected assertion never reloads private demo", async (t) => {
   assert.equal(posts.at(-1)[1], "/v1/auth/passkey/login/verify");
   assert.ok(await button("Sign in").isEnabled());
   assert.equal(await page.locator(".field").count(), 0);
-  assert.ok(!requests.some((url) => /universe.json|openstreetmap/.test(url)));
+  assert.ok(!requests.some((url) => /missions|universe.json|openstreetmap/.test(url)));
 });
 
 const id = Buffer.alloc(16, 1).toString("base64");
 const fingerprint = Buffer.alloc(32, 2).toString("base64");
 const owned = { deviceId: "fixture-device", fingerprint, name: "My explorer", model: "Lite" };
-const inventoryRequest = (account = "fixture-user") => ["GET", "", "1", account, undefined];
+const inventoryRequest = (account = owner) => ["GET", "", "1", account, undefined];
 
-test("account inventory is separate from demo filters and fails closed", async (t) => {
+test("Devices shows account controls without demo filters", async (t) => {
+  const { page, button } = await staging(t, true);
+  await button("Devices").click();
+  await page.getByRole("region", { name: "Account devices" }).getByText("No paired devices.").waitFor();
+  assert.ok(await button("Pair device").isVisible());
+  assert.doesNotMatch(await page.innerText("body"), /demo|Canal loop|Remove Mission/i);
+});
+
+test("account inventory is separate from Mission filters and fails closed", async (t) => {
   const { page, button, inventory } = await staging(t, true);
   await button("Devices").click();
   const list = page.getByRole("region", { name: "Account devices" });
@@ -932,14 +1218,14 @@ test("account inventory ignores late responses after account replacement", async
   await holdResponse(page, "/v1/devices");
   await button("Devices").click();
   await page.waitForFunction(() => window.__release !== undefined);
-  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+  await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await button("Canal loop").waitFor();
+  await button(replacementLabel).waitFor();
   inventory.reply = { json: { devices: [] } };
   await button("Devices").click();
   await page.getByText("No paired devices.").waitFor();
   assert.ok(await releaseResponse(page));
-  assert.deepEqual(inventory.requests, [inventoryRequest(), inventoryRequest("replacement")]);
+  assert.deepEqual(inventory.requests, [inventoryRequest(), inventoryRequest(other)]);
   assert.doesNotMatch(await page.innerText("aside"), /My explorer/);
 });
 
@@ -956,11 +1242,11 @@ for (const reconcile of [false, true]) {
     await holdResponse(page, "/v1/devices");
     await button(reconcile ? "Finish pairing" : "Devices").click();
     await page.waitForFunction(() => window.__release !== undefined);
-    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+    await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
     await releaseResponse(page);
-    await page.waitForFunction(() => /Canal loop|My explorer|Device paired/.test(document.body.innerText));
+    await page.waitForFunction(() => /1970-01-01|My explorer|Device paired/.test(document.body.innerText));
     assert.doesNotMatch(await page.innerText("body"), /My explorer|Device paired/);
-    await button("Canal loop").waitFor();
+    await button(replacementLabel).waitFor();
     assert.equal(posts.filter(([, path]) => path === "/v1/devices/pair").length, reconcile ? 1 : 0);
   });
 }
@@ -992,9 +1278,9 @@ for (const scenario of ["lost", "timeout", "other fingerprint", "account changed
     }
     if (scenario === "account changed") {
       await page.waitForFunction(() => window.__release !== undefined);
-      await page.route("**/v1/me", (route) => route.fulfill({ json: { id: "replacement" } }));
+      await page.route("**/v1/me", (route) => route.fulfill({ json: { id: other } }));
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await button("Canal loop").waitFor();
+      await button(replacementLabel).waitFor();
       assert.ok(await releaseResponse(page));
       assert.doesNotMatch(await page.innerText("body"), /Device paired|My explorer/);
     } else if (scenario === "other fingerprint") {
@@ -1119,7 +1405,7 @@ test("P4 requires explicit approval, physical confirmation and a matching enroll
       "1",
       "application/json",
       body,
-      "fixture-user",
+      owner,
     ]),
   );
   await button("Close").click();
@@ -1197,7 +1483,7 @@ test("P4 Escape dismisses lookup but cancels approval and aborts a pending poll"
     "1",
     "application/json",
     { id },
-    "fixture-user",
+    owner,
   ]);
   await lookup({ page, button, replies }, invitation());
   assert.ok(await releaseResponse(page));
@@ -1252,27 +1538,27 @@ test("P4 cancelling lookup preserves a delayed focus check for a replacement acc
   await button("Pair device").click();
   await page.fill("aside input", code);
   await page.route("**/v1/me", (route) =>
-    route.fulfill({ json: { id: "replacement" } }),
+    route.fulfill({ json: { id: other } }),
   );
-  await holdResponse(page, "/v1/me");
-  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.waitForFunction(() => window.__release !== undefined);
-
   let pending, universe;
-  await page.route("**/v1/me", (route) => { pending = route; });
-  await page.route("**/universe.json", (route) => { universe = route; });
+  await page.route("**/v1/me", (route) => { pending = route; }, { times: 1 });
+  await page.route("**/v1/missions", (route) => { universe = route; });
   const verification = page.waitForRequest("**/v1/me");
   await button("Check code").click();
   await verification;
-  await button("Cancel").click();
-  await pending.fulfill({ json: { id: "fixture-user" } });
+  await holdResponse(page, "/v1/me");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForFunction(() => window.__release !== undefined);
+  // A queued cancellation can still arrive after the dialog is masked.
+  await page.locator("aside dialog[open]").dispatchEvent("cancel");
+  await pending.fulfill({ json: { id: owner } }).catch(() => {});
   await releaseResponse(page);
   await page.locator(".field").waitFor({ state: "detached" });
-  assert.equal(await page.locator(".field, aside, polyline, dialog[open]").count(), 0,
+  assert.equal(await page.locator(".field, aside section, aside .row, polyline, dialog[open]").count(), 0,
     "cancelling lookup must not leave the previous account's map visible");
   assert.deepEqual(posts, []);
-  await universe.fulfill({ path: new URL("../private/universe.json", import.meta.url).pathname });
-  await button("Canal loop").waitFor();
+  await saved(universe);
+  await button(replacementLabel).waitFor();
 });
 
 test("P4 never sends approval for a replacement account", async (t) => {
@@ -1281,10 +1567,10 @@ test("P4 never sends approval for a replacement account", async (t) => {
   await button("Devices").click();
   await lookup(fixture, invitation());
   await page.route("**/v1/me", (route) =>
-    route.fulfill({ json: { id: "replacement" } }),
+    route.fulfill({ json: { id: other } }),
   );
   await button("Approve device").click();
-  await button("Canal loop").waitFor();
+  await button(replacementLabel).waitFor();
   assert.equal(posts.length, 1);
   assert.equal(await page.locator("dialog[open]").count(), 0);
 });
