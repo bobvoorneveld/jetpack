@@ -131,7 +131,8 @@ owner pairing. It gives the paused JPMF fixture a fresh UUID and header CRC.
 After uploading 73 bytes, the simulated device drops its P3 session and keeps
 only its signing identity and original file. A fresh challenge and token under
 the same enrollment let it repeat the exact first chunk and resume at the
-returned offset. Upload and discovery calls share the five-request/second limit.
+returned offset. The test compares both successful token responses' `deviceId`
+with the P4 enrollment UUID. Upload and discovery calls share the five-request/second limit.
 
 An incorrect digest must leave the index empty. The client discards the first
 valid finalize reply; an independent owner read must see the Mission before

@@ -17,7 +17,7 @@ Imagine recording a bike ride. You press Start, take a detour, pause for a ferry
 | Explore the electronics | [GPS parser](firmware/gps/README.md) and [Wi-Fi bench](firmware/wifi/README.md) — separate experiments, not a combined release |
 | Follow the prototypes | [iPhone companion](https://github.com/bobvoorneveld/jetpack/pull/71) and [ESP32-S3 replay](https://github.com/bobvoorneveld/jetpack/pull/70) — check the PRs for availability on your branch |
 | Understand device ownership | [Pairing specification and model](docs/pairing/README.md) — not a live enrollment service |
-| Authenticate an enrolled device | [API challenge exchange](apps/api/README.md#device-access-p3-29) and [gateway](infra/staging/README.md) — a short-lived device session, not a user login or map sync |
+| Authenticate an enrolled device | [API challenge exchange](apps/api/README.md#device-access-p3-29) and [gateway](infra/staging/README.md) — a short-lived device session and its enrollment UUID, not a user login or map sync |
 
 ### A first test without hardware or an account
 
