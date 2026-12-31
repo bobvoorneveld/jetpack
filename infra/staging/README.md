@@ -88,7 +88,7 @@ the shared invalid-device budget returns 429 with `Retry-After`.
   After building the API and web app (see Saved Missions below), use the API smoke virtual environment with nginx and
   Docker (cached postgres:16) on Linux. Run `python3 -B infra/staging/device_chain.py`
   from the repository root to verify both empty-header denials, a valid
-  exchange and a rejected replay through local HTTPS with a synthetic binding.
+  exchange and a rejected replay through local HTTPS after synthetic P4 enrollment.
 - Overwrite both X-Real-IP and X-Forwarded-For with `$remote_addr`. This assumes
   a direct peer or separately verified real-IP trust policy. Do not trust other
   forwarding headers for throttling. No shared real-IP settings changed.
@@ -125,9 +125,20 @@ revision before testing; the chain reuses the debug executable and single-file w
 python3 -B infra/staging/device_chain.py
 ```
 
-This disposable loopback test uses a synthetic enrolled device and a finalized
-non-probe recording. It checks append, retry, incorrect digest, successful finalize,
-owner-only reads, stale account and device denial, and the blocked legacy route.
+This disposable loopback test enrolls a synthetic key through the P4 routes:
+create, owner lookup and approval, device status and signed confirmation, then
+owner pairing. It gives the paused JPMF fixture a fresh UUID and header CRC.
+After uploading 73 bytes, the simulated device drops its P3 session and keeps
+only its signing identity and original file. A fresh challenge and token under
+the same enrollment let it repeat the exact first chunk and resume at the
+returned offset. Upload and discovery calls share the five-request/second limit.
+
+An incorrect digest must leave the index empty. The client discards the first
+valid finalize reply; an independent owner read must see the Mission before
+the identical retry. The retry must return the original UUID, size and SHA-256,
+with one stored Mission and no remaining chunks for that upload. The test also
+checks owner-only reads, stale account and device denial, and the blocked legacy route.
+
 Isolated Chromium signs in through the built dashboard over certificate-pinned
 HTTPS to nginx, Swift and TLS PostgreSQL. No routes are mocked. On login and reload,
 the browser's index and detail must match independent owner reads. The test selects
