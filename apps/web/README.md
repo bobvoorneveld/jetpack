@@ -4,6 +4,8 @@ Run `npm ci`, `npm run build`, then `npm test` (Linux Chromium). Use `npm run de
 
 For staging, serve the built app over HTTPS with the API at `/v1` on the same origin. Serve `private/universe.json` at `/universe.json` only to authenticated users. The browser restores the session via `/v1/me` before requesting the demo data. The app never stores credentials in browser storage. Temporary passwords require replacement followed by a fresh sign-in.
 
+**Sign in** mounts a fresh dialog on each open. The form reads the displayed email and password on submit, even when autofill sends no input events. Cancel or Escape dismisses the idle dialog and removes both fields. The browser tests simulate autofill, not an installed password manager. To check a specific manager, use a synthetic test account in an isolated profile: check that it offers the saved login on first open and after Cancel → Sign in, then fill both fields and press Enter without editing. Expect the signed-in dashboard.
+
 This Vue prototype filters synthetic Missions and devices. The two axial layers use different display zooms. The grid sampler is illustrative, not the authoritative geographic crossing algorithm. Tracks stay synthetic even when signed in.
 
 **Devices → Account devices** loads the signed-in account’s active devices from `GET /v1/devices`, separately from the demo filters. Each entry has `deviceId`, `fingerprint`, `name` and `model` in the `devices` array. Use **Refresh devices** to recheck. Revocation is not available here.
