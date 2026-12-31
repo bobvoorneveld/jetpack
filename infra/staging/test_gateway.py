@@ -380,6 +380,125 @@ class Gateway(unittest.TestCase):
         for line in (self.root / 'access.log').read_text().splitlines():
             self.assertRegex(line, r'^\d{3} \d+ \d+\.\d+$')
 
+    append = '/v1/missions/append'
+    finalize = '/v1/missions/finalize'
+    upload = {'Authorization': 'Bearer ' + '+/' + 'A' * 41,
+              'Content-Type': 'application/octet-stream',
+              'X-Jetpack-Mission': 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'}
+
+    def test_05_upload_routes(self):
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        for path, data, fields in ((self.append, bytes(range(256)) * 256, {'X-Jetpack-Offset': '0'}),
+                                   (self.finalize, b'', {'X-Jetpack-Size': '65536', 'X-Jetpack-SHA256': 'a' * 64})):
+            with self.subTest(path=path):
+                sent = {**self.upload, **fields}
+                status, response, body = self.request('POST', path, data, {
+                    **sent, 'X-Real-IP': '192.0.2.1', 'X-Forwarded-For': '192.0.2.2'})
+                self.assertEqual(status, 200)
+                self.assertEqual(response.get('Cache-Control'), 'no-store')
+                method, target, headers, received = self.backend.capture.pop()
+                self.assertEqual((method, target, received), ('POST', path, data))
+                for name, value in sent.items():
+                    self.assertEqual([v for k, v in headers if k.lower() == name.lower()], [value])
+                packet = json.loads(body)
+                self.assertEqual((packet['real'], packet['forwarded'], packet['proto']),
+                                 (['127.0.0.1'], ['127.0.0.1'], 'https'))
+                for wrong in ('GET', 'HEAD', 'DELETE', 'PUT', 'OPTIONS'):
+                    self.assertEqual(self.request(wrong, path, headers=sent)[0], 405)
+                for target in (path + '?', path + '?q=private', path + '/', path + '/extra', path.upper(),
+                               path.replace('/missions/', '/missions//'), path.replace('missions', '%6dissions')):
+                    self.assertEqual(self.request('POST', target, data[:1], sent)[0], 404, target)
+                self.assertEqual(self.backend.capture, [])
+
+
+    def test_05_upload_principal(self):
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        for path in (self.append, self.finalize):
+            good = dict(self.upload)
+            if path == self.append:
+                good['X-Jetpack-Offset'] = '0'
+            else:
+                good.update({'X-Jetpack-Size': '82', 'X-Jetpack-SHA256': 'a' * 64})
+            data = b'private' if path == self.append else b''
+            invalid = [{}, self.device, {'Authorization': 'Basic synthetic'},
+                       {'Authorization': 'Bearer malformed token'}, self.user,
+                       *({k: v} for k, v in self.user.items()), {'Sec-Fetch-Site': 'same-origin'}]
+            for index, extra in enumerate(invalid):
+                sent = {**good, **extra}
+                if not extra:
+                    del sent['Authorization']
+                with self.subTest(path=path, case=index):
+                    status, headers, _ = self.request('POST', path, data, sent)
+                    self.assertEqual(status, 401)
+                    self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        self.assertEqual(len(self.backend.capture), 0)
+
+
+    def test_05_upload_body(self):
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        for path, data, extra, expected in (
+                (self.append, b'', {}, 400), (self.append, iter([b'x']), {}, 400),
+                (self.append, b'x' * 65537, {}, 413),
+                (self.finalize, b'x', {}, 400), (self.finalize, iter([b'x']), {}, 400),
+                (self.append, b'x', {'Content-Encoding': 'gzip'}, 415),
+                (self.finalize, b'', {'Content-Type': 'text/plain'}, 415)):
+            with self.subTest(path=path, expected=expected):
+                status, headers, _ = self.request('POST', path, data, {**self.upload, **extra})
+                self.assertEqual(status, expected)
+                self.assertEqual(headers.get('Cache-Control'), 'no-store')
+        self.assertEqual(len(self.backend.capture), 0)
+
+
+    def test_05_upload_admission(self):
+        # Hold two uploads after header admission, before proxying the body.
+        self.backend.capture = []
+        self.addCleanup(setattr, self.backend, 'capture', None)
+        pending = []
+        for _ in range(2):
+            sock = self.context.wrap_socket(socket.create_connection(('127.0.0.1', self.https), timeout=5),
+                                            server_hostname='localhost')
+            self.addCleanup(sock.close)
+            headers = ''.join(f'{k}: {v}\r\n' for k, v in self.upload.items())
+            sock.sendall((f'POST {self.append} HTTP/1.1\r\nHost: localhost\r\n{headers}'
+                          'X-Jetpack-Offset: 0\r\nContent-Length: 42\r\nExpect: 100-continue\r\n\r\n').encode())
+            self.assertIn(b' 100 ', sock.recv(4096))
+            pending.append(sock)
+        status, response, _ = self.request('POST', self.finalize, b'', self.upload)
+        self.assertEqual(status, 429)
+        self.assertEqual(response.get('Cache-Control'), 'no-store')
+        self.assertEqual(self.request('GET', '/')[0], 200)
+        start = time.monotonic()
+        for sock in pending:
+            packet = sock.recv(4096)
+            self.assertTrue(not packet or b' 408 ' in packet)
+        self.assertLess(time.monotonic() - start, 4.2)
+        self.assertEqual(self.backend.capture, [])
+        self.assertEqual(self.request('POST', self.finalize, b'', self.upload)[0], 200)
+
+
+    def test_05_upload_throttle(self):
+        statuses = [self.request('POST', path, b'x' if path == self.append else b'', self.upload)[0]
+                    for _ in range(10) for path in (self.append, self.finalize)]
+        self.assertIn(200, statuses)
+        self.assertIn(429, statuses)
+        self.assertEqual(self.request('GET', '/')[0], 200)
+        time.sleep(2.4)
+        self.assertEqual(self.request('POST', self.append, b'x', self.upload)[0], 200)
+
+
+    def test_05_upload_no_access_log(self):
+        log = self.root / 'access.log'
+        before = log.read_bytes()
+        for path, data in ((self.append, b'synthetic-private'), (self.finalize, b'')):
+            self.assertEqual(self.request('POST', path, data, self.upload)[0], 200)
+            self.assertEqual(self.request('POST', path + '?private', data, self.upload)[0], 404)
+            self.assertEqual(self.request('POST', path, data, {**self.user, **self.upload})[0], 401)
+        self.assertEqual(log.read_bytes(), before)
+
+
     def test_06_upstream_timeout(self):
         start = time.monotonic()
         status, headers, body = self.request('GET', '/v1/me', headers={'Cookie': 'session=synthetic-slow-timeout'})
