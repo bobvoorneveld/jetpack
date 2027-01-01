@@ -2,7 +2,8 @@ import { payload } from "./pairing";
 
 export type Mission = {
   id: string;
-  label: string;
+  number: number;
+  start: Date;
   duration: string;
   fixCount: number;
   segments: number[][][];
@@ -22,13 +23,11 @@ function natural(value: unknown) {
   return value;
 }
 
-function startLabel(ms: unknown) {
+function startDate(ms: unknown) {
   // JSON rounds Int64.max to 2 ** 63. All representable Dates are safe integers.
   if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 0 || ms > 2 ** 63)
     throw Error();
-  const date = new Date(ms);
-  if (Number.isNaN(date.getTime())) return "Start time unavailable";
-  return `${date.toISOString().split(".")[0].replace("T", " ")} UTC`;
+  return new Date(ms);
 }
 
 export async function loadMissions(
@@ -119,7 +118,8 @@ export async function loadMissions(
     const seconds = Math.floor(natural(entry.durationMs) / 1000);
     return {
       id,
-      label: `Mission ${i + 1} · ${startLabel(entry.startUtcMs)}`,
+      number: i + 1,
+      start: startDate(entry.startUtcMs),
       duration: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`,
       fixCount: natural(entry.fixCount),
     };
