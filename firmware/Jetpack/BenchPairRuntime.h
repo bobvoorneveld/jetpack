@@ -1,5 +1,6 @@
 #pragma once
 #include "BenchPairFlow.h"
+#include "Diagnostics.h"
 #include <atomic>
 #ifndef PAIR_RUNTIME_HOST
 #include "BenchPairClient.h"
@@ -15,13 +16,16 @@ inline uint32_t launched;
 inline uint64_t timestamp;
 inline bool success;
 inline bool busy(){return flow.active() || flow.running!=Job::none;}
+using benchTLS::event;
 
 // Exclusive client access until release publication. No network I/O in BLE or loop.
 inline void worker(void*) {
+  event(16);
   char response[769]{};
   const bool ready=work==Job::create?client.start(timestamp):
     work==Job::poll?client.poll(timestamp):work==Job::sign?client.accept(timestamp):
     work==Job::cancel && client.cancel(timestamp);
+  if (!ready) event(17);
   const int code=ready?benchTLS::post(client.path(),client.body(),client.secret(),timestamp,response,sizeof response):-1;
   success=code>=0 && client.receive(code,response,timestamp+uint32_t(millis()-launched)/1000);
   sodium_memzero(response,sizeof response);
@@ -52,8 +56,11 @@ inline void tick(uint32_t now,bool online,bool down) {
     const Job job=flow.next(now,online,down);
     if (job!=Job::none) {
       work=job; launched=now; timestamp=flow.utc(now);
-      if (xTaskCreate(worker,"bench-pair",16384,nullptr,1,nullptr)!=pdPASS)
+      event(14);
+      if (xTaskCreate(worker,"bench-pair",16384,nullptr,1,nullptr)!=pdPASS) {
+        event(15);
         flow.done(job,false,now,0,false);
+      }
     }
   }
   if (!busy()) client.clear();

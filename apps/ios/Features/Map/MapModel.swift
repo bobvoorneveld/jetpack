@@ -22,7 +22,14 @@ enum MapPersistenceError: String, Identifiable {
   }
 }
 
+struct LocalRide: Identifiable, Equatable {
+  let id: UUID
+  var start: Date
+  var fixes: Int
+}
+
 final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
+  @Published private(set) var rides: [LocalRide]? = []
   @Published private(set) var sparks = Set<Cell>()
   @Published private(set) var sectors = Set<Cell>()
   @Published private(set) var newSparks = Set<Cell>()
@@ -54,8 +61,20 @@ final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     gps.desiredAccuracy = kCLLocationAccuracyBest
     gps.delegate = self
     do {
-      try store.load().forEach(apply)
+      var index: [UUID: LocalRide] = [:]
+      for sample in try store.load() {
+        apply(sample)
+        guard let id = sample.mission else { continue }
+        var ride = index[id] ?? LocalRide(id: id, start: sample.time, fixes: 0)
+        ride.start = min(ride.start, sample.time)
+        ride.fixes += 1
+        index[id] = ride
+      }
+      rides = index.values.sorted {
+        $0.start == $1.start ? $0.id.uuidString < $1.id.uuidString : $0.start > $1.start
+      }
     } catch {
+      rides = nil
       persistenceError = .load
       canReset = false
     }
@@ -134,6 +153,7 @@ final class MapModel: NSObject, ObservableObject, CLLocationManagerDelegate {
     guard canReset else { return }
     do {
       try store.clear()
+      rides = []
       beginMission(nil)
       sparks.removeAll()
       sectors.removeAll()

@@ -32,8 +32,11 @@
 		B6F27038E7C2265959DCD658 /* PositionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3D3443AA06267313CEF6379 /* PositionTests.swift */; };
 		D36C81FF9FAF2B132953F582 /* MapModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D846536A0FE133CD336C3E81 /* MapModel.swift */; };
 		DB4FBB7A184C4F1C7D784EFD /* WiFiSetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A79B9D9E4DFC8E515DA8E6EE /* WiFiSetup.swift */; };
+		C1A6D3F9B8E74D12A0F4C8E1 /* Diagnostics.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A6D3F9B8E74D12A0F4C8E0 /* Diagnostics.swift */; };
 		E6D54D8298A352E17F4A9208 /* WiFiTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6815ADE89CA1AA1F119F00F6 /* WiFiTests.swift */; };
+		C1A6D3F9B8E74D12A0F4C8E3 /* DiagnosticsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C1A6D3F9B8E74D12A0F4C8E2 /* DiagnosticsTests.swift */; };
 		E759964675F9214AE036E328 /* Foundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7B8FCD66E1AD564563495C32 /* Foundation.framework */; };
+		68A444A053AE394121F608E1 /* CompanionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68A2B77ACDBA0AA1A0D8D456 /* CompanionTests.swift */; };
 		ED4444A053AE394121F608E1 /* MapThemeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7202B77ACDBA0AA1A0D8D456 /* MapThemeTests.swift */; };
 		F00000000000000000000001 /* GPXReplay.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000002 /* GPXReplay.swift */; };
 		F00000000000000000000003 /* GPXReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F00000000000000000000004 /* GPXReplayTests.swift */; };
@@ -58,6 +61,8 @@
 		4979BA0F2E9664BFD38E0D76 /* JetpackTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = JetpackTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		5ECCC8E80E60CF93B3B79B01 /* DeltaTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DeltaTests.swift; sourceTree = "<group>"; };
 		6815ADE89CA1AA1F119F00F6 /* WiFiTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiTests.swift; sourceTree = "<group>"; };
+		C1A6D3F9B8E74D12A0F4C8E2 /* DiagnosticsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = DiagnosticsTests.swift; sourceTree = "<group>"; };
+		68A2B77ACDBA0AA1A0D8D456 /* CompanionTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CompanionTests.swift; sourceTree = "<group>"; };
 		7202B77ACDBA0AA1A0D8D456 /* MapThemeTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = MapThemeTests.swift; sourceTree = "<group>"; };
 		748587778CC69AD9FC0A936E /* FlightHeading.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = FlightHeading.swift; sourceTree = "<group>"; };
 		7B8FCD66E1AD564563495C32 /* Foundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Foundation.framework; path = Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS26.0.sdk/System/Library/Frameworks/Foundation.framework; sourceTree = DEVELOPER_DIR; };
@@ -82,6 +87,7 @@
 		DBA700D497F776C49C2B30ED /* GridTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GridTests.swift; sourceTree = "<group>"; };
 		E2E4F8148AF0790E7A0E5A00 /* Assets.xcassets */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		FB4AA436BF4EEFCCE56FA059 /* WiFiFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = WiFiFlow.swift; sourceTree = "<group>"; };
+		C1A6D3F9B8E74D12A0F4C8E0 /* Diagnostics.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = Diagnostics.swift; sourceTree = "<group>"; };
 		F00000000000000000000002 /* GPXReplay.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GPXReplay.swift; sourceTree = "<group>"; };
 		F00000000000000000000004 /* GPXReplayTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GPXReplayTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -175,6 +181,7 @@
 				DBA700D497F776C49C2B30ED /* GridTests.swift */,
 				26F31A925C2FC99D8F06930E /* OutlineTests.swift */,
 				6815ADE89CA1AA1F119F00F6 /* WiFiTests.swift */,
+				C1A6D3F9B8E74D12A0F4C8E2 /* DiagnosticsTests.swift */,
 			);
 			name = JetGridTests;
 			path = JetGridTests;
@@ -291,6 +298,7 @@
 				AA3ADA37FFFD749769A14FAE /* Explore.swift */,
 				A79B9D9E4DFC8E515DA8E6EE /* WiFiSetup.swift */,
 				FB4AA436BF4EEFCCE56FA059 /* WiFiFlow.swift */,
+				C1A6D3F9B8E74D12A0F4C8E0 /* Diagnostics.swift */,
 			);
 			name = Explore;
 			path = Explore;
@@ -299,6 +307,7 @@
 		E86BF6FA5058256B2DEB7A00 /* MapTests */ = {
 			isa = PBXGroup;
 			children = (
+				68A2B77ACDBA0AA1A0D8D456 /* CompanionTests.swift */,
 				7202B77ACDBA0AA1A0D8D456 /* MapThemeTests.swift */,
 			);
 			name = MapTests;
@@ -420,10 +429,12 @@
 				2FAE4B33528835AEC04286AA /* ResetTests.swift in Sources */,
 				B6F27038E7C2265959DCD658 /* PositionTests.swift in Sources */,
 				8E489692868C08A301630E60 /* DeltaTests.swift in Sources */,
+				68A444A053AE394121F608E1 /* CompanionTests.swift in Sources */,
 				ED4444A053AE394121F608E1 /* MapThemeTests.swift in Sources */,
 				ABB883CA3596C4EFE38F62D0 /* OutlineTests.swift in Sources */,
 				6084426E5E9B3646D43B0518 /* CompassTests.swift in Sources */,
 				E6D54D8298A352E17F4A9208 /* WiFiTests.swift in Sources */,
+				C1A6D3F9B8E74D12A0F4C8E3 /* DiagnosticsTests.swift in Sources */,
 				F00000000000000000000003 /* GPXReplayTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -446,6 +457,7 @@
 				2A467F5002443CA101074BFC /* DiscoveryTarget.swift in Sources */,
 				DB4FBB7A184C4F1C7D784EFD /* WiFiSetup.swift in Sources */,
 				95CC92566DE64E14DC660DDE /* WiFiFlow.swift in Sources */,
+				C1A6D3F9B8E74D12A0F4C8E1 /* Diagnostics.swift in Sources */,
 				F00000000000000000000001 /* GPXReplay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -525,7 +537,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 28;
 				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
@@ -545,7 +557,7 @@
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 28;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "Jetpack shows your position on the map while the app is open.";
