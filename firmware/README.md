@@ -37,6 +37,14 @@ clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti tes
 
 ## Trusted diagnostics log
 
+For a failed Mission POST open, `19` and legacy `20` report the same result,
+not two attempts or proof of a TLS failure. Before cleanup, `38` records
+transport errno and `39` the ESP-TLS result. Zero means no code retained,
+not success; `-1` means unavailable. Only nonzero values are recorded for
+`40` (signed mbedTLS code) and `41` (verification flags). These snapshots
+do not retry the request. The synthetic transport test above exercises
+populated, empty and unavailable error details.
+
 After Security2 has authenticated an actual saved trusted session, `log:0` returns the oldest records and `log:<cursor>` returns records at that positive decimal cursor. Each response is ASCII with no newline: `D1:<first>:<next>:<end>` followed by at most five `;<seconds>,<id>,<detail>,<freeKiB>,<largestKiB>` records. `seconds` wraps at 65536. Memory values saturate at 255 KiB. `next` is exclusive, and `end` is the current exclusive sequence. An empty result has `first=next=end`. A stale cursor returns `ERR`. `logclear` returns `CLEARED` and invalidates earlier cursors. The ring holds 100 records in less than 1024 bytes of RAM.
 
 Events cover boot, BLE and Wi-Fi transitions, trusted-session authentication, GPS fix changes, GPX playback, local pairing, worker failures, and HTTPS/TLS/HTTP outcomes. Errors and status codes are numeric. The log contains no credentials, addresses, network names, coordinates, payloads, identifiers or raw error text. Bootstrap BLE sessions cannot read or clear it, and disconnect invalidates the active encrypted session.

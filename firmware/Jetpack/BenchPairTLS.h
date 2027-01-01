@@ -108,8 +108,17 @@ inline int postRaw(const char* path, const uint8_t* body, size_t bodySize,
         event(18);
         const auto opened = esp_http_client_open(client, static_cast<int>(bodySize));
         clockUTC = nullptr;
-        if (opened != ESP_OK) { event(19, opened); event(20, opened); }
-        else {
+        if (opened != ESP_OK) {
+            event(19, opened); event(20, opened);
+            // Read the client errno first: the TLS getter consumes the error state.
+            const int socketError = esp_http_client_get_errno(client);
+            int code = 0, flags = 0;
+            const auto tlsError = esp_http_client_get_and_clear_last_tls_error(client, &code, &flags);
+            event(38, socketError);
+            event(39, tlsError);
+            if (code) event(40, code);
+            if (flags) event(41, flags);
+        } else {
             event(33); event(21);
             const int written = bodySize ? esp_http_client_write(client, reinterpret_cast<const char*>(body), static_cast<int>(bodySize)) : 0;
             if (written != static_cast<int>(bodySize)) event(22, written);

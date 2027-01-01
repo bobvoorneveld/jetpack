@@ -30,6 +30,7 @@ int attach(void*);
 using Events = std::vector<std::pair<int,int>>;
 struct Client {
     int inits=0, opens=0, writes=0, cleanups=0, opened=0, status=200;
+    int socketError=0, tlsError=0, code=0, flags=0, socketReads=0, tlsReads=0;
     bool complete=true, rejectHeader=false, muted=false;
     std::string response="OK", sent, path;
     Events events;
@@ -54,6 +55,17 @@ int esp_http_client_open(int, int size) {
     assert(clockUTC && clockUTC->tm_year==123 && (size==0 || size==3));
     ++fake.opens;
     return fake.opened;
+}
+int esp_http_client_get_errno(int client) {
+    assert(client==1 && fake.opened && !fake.cleanups && !fake.tlsReads);
+    ++fake.socketReads;
+    return fake.socketError;
+}
+int esp_http_client_get_and_clear_last_tls_error(int client, int* code, int* flags) {
+    assert(client==1 && fake.opened && !fake.cleanups && fake.socketReads==1);
+    ++fake.tlsReads;
+    if (fake.tlsError!=-1) { *code=fake.code; *flags=fake.flags; }
+    return fake.tlsError;
 }
 int esp_http_client_write(int, const char* data, int size) {
     assert(!clockUTC && !fake.opened);
@@ -106,8 +118,21 @@ int main() {
     }
     fake={}; fake.complete=false;
     assert(send(append)==-1 && !out[0] && fake.cleanups==1);
-    fake={}; fake.opened=0x7002;
-    assert(send(append)==-1 && !out[0] && !clockUTC);
-    assert(fake.opens==1 && !fake.writes && fake.cleanups==1);
-    assert((fake.events==Events{{18,0},{19,0x7002},{20,0x7002}}));
+    auto failure=[&](int socketError, int tlsError, int code, int flags) {
+        fake={}; fake.opened=0x7002;
+        fake.socketError=socketError; fake.tlsError=tlsError;
+        fake.code=code; fake.flags=flags;
+        assert(send(append)==-1 && !out[0] && !clockUTC);
+        assert(fake.opens==1 && !fake.writes && fake.cleanups==1);
+        Events expected={{18,0},{19,0x7002},{20,0x7002},{38,socketError},{39,tlsError}};
+        if (code) expected.emplace_back(40,code);
+        if (flags) expected.emplace_back(41,flags);
+        assert(fake.events==expected);
+        assert(fake.socketReads==1 && fake.tlsReads==1);
+    };
+    failure(111,0x8004,-0x2700,8);
+    failure(0,0,0,0);
+    failure(-1,-1,0,0);
+    failure(0,0x8004,-0x2700,0);
+    failure(0,0x8004,0,8);
 }
