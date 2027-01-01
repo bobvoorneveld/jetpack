@@ -1,5 +1,6 @@
 #pragma once
 #include "Replay.h"
+#include "UsbLogs.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -151,7 +152,17 @@ struct MissionBench {
     for (int n=0;n<224 && Serial.available()>0;++n) {
       int c=Serial.read();
       if (c=='\n' || c=='\r') {
-        if (length && length<sizeof line) {line[length]=0; command(now);}
+        if (length && length<sizeof line) {
+          line[length]=0;
+#ifdef JETPACK_USB_LOGS_ENABLED
+          if (!std::strcmp(line,"logs")) {
+            usbLogs::request(now);
+            length=0;
+            continue;
+          }
+#endif
+          command(now);
+        }
         length=0;
       } else if (c>=32 && c<=126 && length<sizeof line) line[length++]=char(c);
       else length=sizeof line;

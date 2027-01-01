@@ -13,6 +13,15 @@ struct Console {
   unsigned long baud=0;
   std::string text;
   void begin(unsigned long b) { baud=b; }
+  int room=128;
+  unsigned writes=0;
+  int availableForWrite() const { return room; }
+  size_t write(const uint8_t* bytes,size_t n) {
+    assert(n && n<=size_t(room) && n<=48);
+    ++writes;
+    text.append(reinterpret_cast<const char*>(bytes),n);
+    return n;
+  }
   void print(const char* s) { text+=s; }
   void println(int n) { text+=std::to_string(n)+"\n"; }
 } Serial;
@@ -57,7 +66,7 @@ struct Panel {
   void fillRect(int,int,int,int,int) { ++clears; }
   void fillTriangle(int,int,int,int,int,int,int) {++triangles;}
   void fillCircle(int,int,int,int) {++dots;}
-  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.5.13");}
+  void print(const char* s) {text.emplace_back(s);title|=!std::strcmp(s,"JETPACK");version|=!std::strcmp(s,"v0.5.17");}
 };
 struct Adafruit_GC9A01A : Panel {
   Adafruit_GC9A01A(Bus*,int d,int c,int r):Panel{d,c,r,0,0,0,false,false,{}} {probe=this;}
