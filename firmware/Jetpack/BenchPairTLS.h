@@ -126,9 +126,10 @@ inline int postRaw(const char* path, const uint8_t* body, size_t bodySize,
             else {
                 result = esp_http_client_get_status_code(client);
                 event(23, result);
-                const int limit=static_cast<int>(capacity-1);
+                // Probe the terminator slot: a complete body may still have buffered bytes.
+                const int limit=static_cast<int>(capacity);
                 const int n = esp_http_client_read(client, response, limit);
-                if (n >= 0 && n<=limit && !memchr(response, 0, static_cast<size_t>(n)) &&
+                if (n >= 0 && n < limit && !memchr(response, 0, static_cast<size_t>(n)) &&
                     esp_http_client_is_complete_data_received(client)) {
                     response[n] = 0;
                     event(result >= 200 && result < 300 ? 25 : 26, result);

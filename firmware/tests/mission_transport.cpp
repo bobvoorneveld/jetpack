@@ -31,7 +31,7 @@ using Events = std::vector<std::pair<int,int>>;
 struct Client {
     int inits=0, opens=0, writes=0, cleanups=0, opened=0, status=200;
     int socketError=0, tlsError=0, code=0, flags=0, socketReads=0, tlsReads=0;
-    bool complete=true, rejectHeader=false, muted=false;
+    bool complete=true, chunked=false, rejectHeader=false, muted=false;
     std::string response="OK", sent, path;
     Events events;
 } fake;
@@ -73,13 +73,14 @@ int esp_http_client_write(int, const char* data, int size) {
     fake.sent.assign(data,size);
     return size;
 }
-int esp_http_client_fetch_headers(int) { return 0; }
+int esp_http_client_fetch_headers(int) {
+    return fake.chunked ? 0 : static_cast<int>(fake.response.size());
+}
 int esp_http_client_get_status_code(int) { return fake.status; }
 int esp_http_client_read(int, char* out, int limit) {
-    assert(limit==2);
-    const auto n=fake.response.copy(out,limit);
-    if (n<fake.response.size()) fake.complete=false;
-    return static_cast<int>(n);
+    // The parser can finish buffering the body before the caller drains it.
+    assert(limit>=0 && limit<=3);
+    return static_cast<int>(fake.response.copy(out,limit));
 }
 bool esp_http_client_is_complete_data_received(int) { return fake.complete; }
 void esp_http_client_cleanup(int) { assert(!clockUTC); ++fake.cleanups; }
@@ -112,12 +113,17 @@ int main() {
     token[0]='A';
     fake.rejectHeader=true;
     assert(send(append)==-1 && !fake.opens && fake.cleanups==1 && !out[0]);
-    for (const auto& reply : {std::string("long"),std::string("a\0",2)}) {
-        fake={}; fake.response=reply;
+    for (bool chunked : {false,true}) {
+        fake={}; fake.chunked=chunked;
+        assert(send(append)==200 && !strcmp(out,"OK") && fake.cleanups==1);
+        for (const auto& reply : {std::string("OKextra"),std::string("OK!"),std::string("a\0",2)}) {
+            fake={}; fake.chunked=chunked; fake.response=reply;
+            assert(send(append)==-1 && !out[0] && fake.cleanups==1);
+            assert(fake.events.back().first==24);
+        }
+        fake={}; fake.chunked=chunked; fake.complete=false;
         assert(send(append)==-1 && !out[0] && fake.cleanups==1);
     }
-    fake={}; fake.complete=false;
-    assert(send(append)==-1 && !out[0] && fake.cleanups==1);
     auto failure=[&](int socketError, int tlsError, int code, int flags) {
         fake={}; fake.opened=0x7002;
         fake.socketError=socketError; fake.tlsError=tlsError;

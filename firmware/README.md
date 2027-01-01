@@ -25,7 +25,9 @@ finalize only. No caller, upload trigger or discovery request is enabled.
 The caller supplies trusted headers, a device token and fresh UTC. The client
 uses pairing's certificate callback, a 7000 ms timeout and no redirects.
 It accepts binary bodies and requires a complete text response with room for
-a terminator. A returned HTTP status is not a verified receipt.
+a terminator. Fixed-length and chunked responses that fill the buffer are
+rejected even if the client reports completion. A returned HTTP status is
+not a verified receipt.
 
 From `firmware`, run the synthetic client without a network or device:
 
