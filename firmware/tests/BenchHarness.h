@@ -13,6 +13,15 @@ struct Console {
   unsigned long baud=0;
   std::string text;
   void begin(unsigned long b) { baud=b; }
+  int room=128;
+  unsigned writes=0;
+  int availableForWrite() const { return room; }
+  size_t write(const uint8_t* bytes,size_t n) {
+    assert(n && n<=size_t(room) && n<=48);
+    ++writes;
+    text.append(reinterpret_cast<const char*>(bytes),n);
+    return n;
+  }
   void print(const char* s) { text+=s; }
   void println(int n) { text+=std::to_string(n)+"\n"; }
 } Serial;

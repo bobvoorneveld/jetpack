@@ -8,6 +8,39 @@ The temporary Security2 QR remains the only bootstrap. An unpaired device starts
 
 The device stores only the ID and the Security2 SRP salt and verifier in the separate `jp_trust` NVS namespace. It never stores or logs the 64-character password. The record is write-once until physical revocation. A second writer cannot replace it, including while another write or erase is in progress. `lt:saved` means the write completed. After a successful physical BOOT confirmation and NVS save, the display shows `OPGESLAGEN`, `AUTOMATISCH`, `HERSTARTEN` for at least three seconds and the main loop restarts the ESP once. Release BOOT first. The restart waits while a Mission, replay, upload or server pairing is active, and no new control starts while it is pending. A disconnect does not cancel the saved state or the pending restart. Status remains readable as `lt:saved` during the grace period. Ordinary trusted startup, errors, cancellation and revocation do not schedule a restart. The physical confirmation must finish before the 15-minute bootstrap expires. The iPhone should reconnect to the trusted service after about five seconds. A request does not prove delivery. On receipt of `lt:saved`, stop polling and close the temporary connection. Run `python3 -B tests/check_trust_lifecycle.py` alongside the host tests.
 
+## Read diagnostics over USB (bench only, #99)
+
+Off by default. For the ESP32-S3 USB-to-UART bridge (`CDCOnBoot=default`),
+add `-DJETPACK_USB_LOGS=1` to `compiler.cpp.extra_flags` in a `JETPACK_BLE_DEBUG`
+bench build only. BLE debug alone does not enable it. `JETPACK_PRODUCTION`
+disables the command even with the opt-in. Do not ship this build: anyone
+with physical serial access can read diagnostics without pairing. BLE still
+requires saved trust and an authenticated session.
+
+On the Mac, use a single already-open 115200 8N1 session on the board's
+`/dev/cu.*` bridge. Before reproducing the fault, disable flow control,
+DTR/RTS and automatic reset in the terminal and confirm the heartbeat.
+Opening or closing a port can pulse reset even with those settings. Keep
+the session and power connected; do not reopen, upload or press RESET.
+If the session is not open and reset would lose evidence, use trusted BLE.
+Send exactly `logs` followed by LF or CR. Do not send `logclear`.
+
+Read only lines beginning with `LOGS `; ordinary heartbeats can interleave.
+Expect `LOGS BEGIN N`, then N oldest-first `LOGS seconds id detail freeKiB largestKiB`
+lines and `LOGS END N`. Check both counts and the number of complete rows.
+The same RAM ring supplies up to 100 events, with the time wrap and memory
+limits below. Unknown IDs and unsupported details become zero. No input
+text is echoed. Review privately; never publish raw captures.
+
+One request at a time, at most one line per loop. New events do not extend
+the read. Overwritten or cleared unread entries cause `LOGS ABORT`.
+No room for a line defers output; the request expires after 10 seconds.
+The bridge cannot detect a disconnected Mac. Discard aborted, malformed
+or incomplete frames and retry after timeout. Reading does not clear the
+ring, reset the board or write storage. The host tests exercise simulation,
+not an offline recorder. Physical acceptance still requires comparison
+with trusted BLE on the same powered board.
+
 ## Trusted diagnostics log
 
 After Security2 has authenticated an actual saved trusted session, `log:0` returns the oldest records and `log:<cursor>` returns records at that positive decimal cursor. Each response is ASCII with no newline: `D1:<first>:<next>:<end>` followed by at most five `;<seconds>,<id>,<detail>,<freeKiB>,<largestKiB>` records. `seconds` wraps at 65536. Memory values saturate at 255 KiB. `next` is exclusive, and `end` is the current exclusive sequence. An empty result has `first=next=end`. A stale cursor returns `ERR`. `logclear` returns `CLEARED` and invalidates earlier cursors. The ring holds 100 records in less than 1024 bytes of RAM.

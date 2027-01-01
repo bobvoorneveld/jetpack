@@ -231,5 +231,8 @@ void loop() {
       Serial.print(report);
     }
   }
+#ifdef JETPACK_USB_LOGS_ENABLED
+  usbLogs::pump(now);
+#endif
   delay(20);
 }
