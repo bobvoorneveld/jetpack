@@ -4,6 +4,7 @@ import Account from "./Account.vue";
 import Pairing from "./Pairing.vue";
 import { loadMissions, type Mission } from "./missions";
 import { coverage, projectMap } from "./projectMap";
+import { count, language, missionLabel, scaleLabel, text } from "./language";
 const account = ref<InstanceType<typeof Account>>();
 const state = ref<"guest" | "loading" | "ready" | "error">("guest");
 const missions = shallowRef<Mission[]>([]);
@@ -67,43 +68,52 @@ const layer = computed(() => coverage(missions.value, large.value));
 const map = computed(() =>
   projectMap(missions.value, layer.value, selected.value, large.value),
 );
+const visitedLabel = computed(() => {
+  // A positionless Mission has zero visits; an unavailable layer has no count.
+  if (map.value === undefined) return;
+  const total = map.value?.cells.length ?? 0;
+  const cell = large.value ? "Sector" : "Spark";
+  return `${count(total)} ${cell}${total === 1 ? "" : "s"} ${text.value.visited}`;
+});
 </script>
 <template>
   <header>
-    <svg width="32" height="32" viewBox="0 0 32 32">
-      <path fill="#3aefff" d="M16 1L31 30 16 24 1 30Z" />
-      <path fill="white" d="M16 1V24L1 30Z" /></svg
-    ><strong>JETPACK</strong>
+    <img src="./LaunchDelta.png" width="40" height="40" alt="" />
+    <strong>JETPACK</strong>
+    <nav :aria-label="text.language">
+      <button lang="nl" aria-label="Nederlands" :aria-pressed="language === 'nl'" @click="language = 'nl'">NL</button>
+      <button lang="en" aria-label="English" :aria-pressed="language === 'en'" @click="language = 'en'">EN</button>
+    </nav>
     <Account ref="account" @session="session" @suspend="suspend" @verified="verified" />
   </header>
   <div v-if="state === 'guest'" class="welcome">
     <strong>JETPACK</strong>
-    <p>Sign in to explore your map.</p>
+    <p>{{ text.welcome }}</p>
   </div>
   <main v-else>
     <div v-if="state === 'loading'" role="status" class="welcome">
-      Loading Missions…
+      {{ text.loading }}
     </div>
     <section v-else>
       <div class="bar">
         <h1>Universe</h1>
-        <nav v-if="missions.length" aria-label="Map layer">
+        <nav v-if="missions.length" :aria-label="text.layer">
           <button :aria-pressed="!large" @click="large = false">Sparks</button>
           <button :aria-pressed="large" @click="large = true">Sectors</button>
         </nav>
       </div>
       <div class="field" :class="{ large, selected: !!selected }">
-        <p v-if="state === 'error'" role="alert">Could not load Missions.</p>
-        <p v-else-if="!missions.length">No saved Missions yet.</p>
+        <p v-if="state === 'error'" role="alert">{{ text.missionsFailed }}</p>
+        <p v-else-if="!missions.length">{{ text.empty }}</p>
         <p v-else-if="map === undefined" role="alert">
-          Map too large for this layer. Switch layers to try again.
+          {{ text.tooLarge }}
         </p>
-        <p v-else-if="!map">No recorded positions.</p>
+        <p v-else-if="!map">{{ text.noPositions }}</p>
         <svg
           v-else
           viewBox="0 0 800 520"
           role="img"
-          :aria-label="selected?.label ?? 'All Mission routes'"
+          :aria-label="selected ? missionLabel(selected) : text.routes"
         >
           <polygon
             v-for="cell in map.cells"
@@ -131,7 +141,7 @@ const map = computed(() =>
           </template>
           <text x="20" y="36" fill="white" font-size="24">↑ N</text>
           <text x="20" y="490" fill="white" font-size="24">
-            ≈ {{ map.scaleLabel }}
+            ≈ {{ scaleLabel(map.metres) }}
           </text>
           <path
             d="M20 495v8h140v-8"
@@ -142,13 +152,10 @@ const map = computed(() =>
         </svg>
       </div>
       <footer v-if="missions.length">
-        <b>{{ selected?.label ?? "All Missions" }}</b>
-        <span v-if="map"
-          >{{ map.cells.length }}
-          {{ large ? "Sectors" : "Sparks" }} visited</span
-        >
+        <b>{{ selected ? missionLabel(selected) : text.all }}</b>
+        <span v-if="visitedLabel">{{ visitedLabel }}</span>
         <span v-if="map" aria-live="polite" :data-cluster="map.coreSize"
-          >Galaxy · {{ map.coreSize }} (all Missions)</span
+          >Galaxy · {{ count(map.coreSize) }} {{ text.galaxyScope }}</span
         >
       </footer>
     </section>
@@ -157,7 +164,7 @@ const map = computed(() =>
         <button :aria-pressed="!devices" @click="devices = false">
           Missions</button
         ><button :aria-pressed="devices" @click="devices = true">
-          Devices
+          {{ text.devices }}
         </button>
       </nav>
       <Pairing
@@ -167,34 +174,34 @@ const map = computed(() =>
         :invalidate="account.invalidate"
       />
       <template v-else>
-        <button :disabled="state === 'loading'" @click="refresh">Refresh Missions</button>
+        <button :disabled="state === 'loading'" @click="refresh">{{ text.refresh }}</button>
         <button
           v-if="missions.length"
           class="row"
           :aria-pressed="!selected"
           @click="selected = undefined"
         >
-          All Missions
+          {{ text.all }}
         </button>
         <button
           v-for="m in missions"
           :key="m.id"
           class="row"
-          :aria-label="m.label"
+          :aria-label="missionLabel(m)"
+          :aria-describedby="`mission-details-${m.number}`"
           :aria-pressed="selected === m"
           @click="selected = m"
         >
           <div>
-            {{ m.label
-            }}<small
-              >{{ m.duration }} · {{ m.fixCount }}
-              {{ m.fixCount === 1 ? "fix" : "fixes" }}</small
-            >
+            {{ missionLabel(m) }}
+            <small :id="`mission-details-${m.number}`">
+              {{ m.duration }} · {{ count(m.fixCount) }}
+              {{ m.fixCount === 1 ? text.fix : text.fixes }}
+            </small>
           </div>
         </button>
         <p v-if="missions.length">
-          Gold outlines the largest connected group of cells with all six
-          neighbors visited, across all Missions.
+          {{ text.gold }}
         </p>
       </template>
     </aside>

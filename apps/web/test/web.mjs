@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chromium } from "playwright-core";
 import chrome from "@sparticuz/chromium";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readdirSync } from "node:fs";
 const evidence = process.env.JETPACK_EVIDENCE || ".evidence";
 mkdirSync(evidence, { recursive: true });
 const owner = "aaaaaaaa-1111-4111-8111-111111111111";
@@ -298,6 +299,74 @@ test("Sparks and Sectors count independent coverage without bridging pauses or t
   assert.equal(reads.length, 3);
 });
 
+async function loadSingleAndEmpty({ page, button }) {
+  await page.route("**/v1/missions", route => route.fulfill({ json: {
+    accountId: owner, missions: [{ ...index[0], fixCount: 1 }, { ...index[1], fixCount: 0 }],
+  } }));
+  for (const id of [first, second]) {
+    await page.route(`**/v1/missions/${id}`, route => route.fulfill({ json: {
+      accountId: owner, id, segments: id === first ? [[[1, 1]]] : [],
+    } }));
+  }
+  await button("Refresh Missions").click();
+  await page.getByText("1:05 · 1 fix", { exact: true }).waitFor();
+}
+
+test("visited cell labels use singular only at one in English and Dutch", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button } = fixture;
+  const actual = [];
+  async function collect() {
+    for (const layer of ["Sparks", "Sectors"]) {
+      await button(layer).click();
+      for (const language of ["English", "Nederlands"]) {
+        await button(language).click();
+        actual.push(await page.locator("footer span:not([data-cluster])").allInnerTexts());
+      }
+    }
+    await button("English").click();
+  }
+  await collect();
+  await loadSingleAndEmpty(fixture);
+  await button(firstLabel).click();
+  await collect();
+  await button("Mission 2 · 1970-01-01 00:00:00 UTC").click();
+  await page.getByText("No recorded positions.").waitFor();
+  await collect();
+  assert.deepEqual(actual, [
+    ["5 Sparks visited"], ["5 Sparks bezocht"], ["3 Sectors visited"], ["3 Sectors bezocht"],
+    ["1 Spark visited"], ["1 Spark bezocht"], ["1 Sector visited"], ["1 Sector bezocht"],
+    ["0 Sparks visited"], ["0 Sparks bezocht"], ["0 Sectors visited"], ["0 Sectors bezocht"],
+  ]);
+});
+
+test("Mission buttons expose duration and fixes in the English and Dutch accessibility tree", async (t) => {
+  const fixture = await staging(t, true);
+  const { page, button } = fixture;
+  const cdp = await page.context().newCDPSession(page);
+  const actual = [];
+  async function collect() {
+    for (const language of ["English", "Nederlands"]) {
+      await button(language).click();
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree");
+      const rows = nodes.filter(node => node.role?.value === "button" && /^Mission \d+ · /.test(node.name?.value));
+      assert.equal(rows.length, 2);
+      actual.push(rows.map(row => row.description?.value));
+    }
+    await button("English").click();
+  }
+  await collect();
+  await loadSingleAndEmpty(fixture);
+  await button(firstLabel).click();
+  await collect();
+  assert.deepEqual(actual, [
+    ["1:05 · 3 fixes", "0:03 · 2 fixes"],
+    ["1:05 · 3 gps-punten", "0:03 · 2 gps-punten"],
+    ["1:05 · 1 fix", "0:03 · 0 fixes"],
+    ["1:05 · 1 gps-punt", "0:03 · 0 gps-punten"],
+  ]);
+});
+
 test("Galaxy draws exactly the ten exterior edges of two adjacent core cells", async (t) => {
   const { page, button } = await staging(t, true);
   const width = 360 / (15247 * 8);
@@ -425,14 +494,138 @@ test("account UUID capitalization alone preserves Mission and layer selection", 
   assert.equal(reads.length, 3);
 });
 
+test("embedded iOS Delta and favicon render under a data-only image policy", async (t) => {
+  const { page, external, posts } = await staging(t, false, {
+    policy: "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:",
+  });
+  assert.deepEqual(readdirSync(new URL("../dist/", import.meta.url)), ["index.html"]);
+  assert.ok(await page.locator("header img").isVisible(), "visible Delta PNG");
+  assert.equal(await page.locator("header svg").count(), 0);
+  for (const [selector, size, hash] of [
+    ["header img", 600, "a37c6b5807f135fa2bbdbed5f82b4c57418bf2673793fe1b376b4fb857f2d765"],
+    ["link[rel=icon]", 1024, "7b3a68f083ee8a8dae2b4582d9e89bcc0369e08955cd76d98b7ab69a142d625f"],
+  ]) {
+    const { url, width, corner, opaque } = await page.locator(selector).evaluate(async el => {
+      const img = el instanceof HTMLImageElement ? el : new Image();
+      if (el.href) img.src = el.href;
+      await img.decode();
+      const ctx = new OffscreenCanvas(32, 32).getContext("2d");
+      ctx.drawImage(img, 0, 0, 32, 32);
+      const pixels = ctx.getImageData(0, 0, 32, 32).data;
+      return { url: img.src, width: img.naturalWidth, corner: pixels[3],
+        opaque: pixels.some((v, i) => i % 4 === 3 && v === 255) };
+    });
+    assert.ok(url.startsWith("data:image/png;base64,"));
+    assert.equal(createHash("sha256").update(url.split(",")[1], "base64").digest("hex"), hash);
+    assert.equal(width, size);
+    assert.equal(corner, selector === "header img" ? 0 : 255);
+    assert.ok(opaque);
+  }
+  assert.deepEqual([...external, ...posts], []);
+});
+
+for (const locale of ["nl", "nl-NL", "nl-BE", "fr-FR"]) {
+  test(`language preference ${locale} and signed-out switch`, async (t) => {
+    const { page, button, posts, external } = await staging(t, false, { locale });
+    const dutch = locale.startsWith("nl");
+    assert.equal(await page.getAttribute("html", "lang"), dutch ? "nl" : "en");
+    assert.ok(await button(dutch ? "Inloggen" : "Sign in").isVisible());
+    assert.ok(await button("Nederlands").isVisible());
+    assert.ok(await button("English").isVisible());
+    await button("Nederlands").click();
+    assert.equal(await button("Nederlands").getAttribute("aria-pressed"), "true");
+    assert.match(await page.innerText(".welcome"), /Log in om je kaart te bekijken/);
+    assert.ok(await button("Inloggen met een passkey").isVisible());
+    await button("English").click();
+    assert.equal(await page.getAttribute("html", "lang"), "en");
+    assert.ok(await button("Sign in").isVisible());
+    assert.deepEqual([...posts, ...external], []);
+  });
+}
+
+test("Dutch account dialogs, temporary password and errors", async (t) => {
+  const { page, button, replies } = await staging(t, false, { locale: "nl-NL" });
+  assert.ok(await button("Inloggen").isVisible());
+  await button("Inloggen").click();
+  const dialog = page.getByRole("dialog", { name: "Inloggen" });
+  await dialog.getByLabel("E-mailadres").fill(credentials.email);
+  await dialog.getByLabel("Wachtwoord").fill(credentials.password);
+  replies.push({ status: 401 }, { status: 403, json: { mustChangePassword: true } });
+  await dialog.getByRole("button", { name: "Inloggen" }).click();
+  assert.match(await dialog.getByRole("alert").innerText(), /Controleer je e-mailadres en wachtwoord/);
+  await dialog.getByLabel("Wachtwoord").fill(credentials.password);
+  await dialog.getByRole("button", { name: "Inloggen" }).click();
+  await page.getByRole("dialog", { name: "Wachtwoord wijzigen" }).waitFor();
+  await page.getByLabel("Nieuw wachtwoord", { exact: true }).fill("fixture-new-password");
+  await page.getByLabel("Herhaal je nieuwe wachtwoord").fill("fixture-other-password");
+  await button("Wachtwoord wijzigen").click();
+  assert.equal(await page.getByRole("alert").innerText(), "De wachtwoorden komen niet overeen.");
+  await button("Annuleren").click();
+});
+
+test("Dutch map, Mission details, empty and failed reads switch in place", async (t) => {
+  const { page, button, reads } = await staging(t, true, { locale: "nl-BE" });
+  assert.ok(await page.getByRole("navigation", { name: "Kaartlaag" }).isVisible());
+  assert.ok(await page.getByRole("img", { name: "Routes van alle Missions" }).isVisible());
+  assert.match(await page.innerText(".field"), /\d,\d km/);
+  assert.match(await page.innerText("aside"), /1:05 · 3 gps-punten/);
+  const label = "Mission 1 · 2 januari 1970 00:00:00 UTC";
+  await button(label).click();
+  await button("Sectors").click();
+  assert.equal(await page.locator(".field svg").getAttribute("aria-label"), label);
+  assert.equal(await page.innerText("footer b"), label);
+  assert.match(await page.innerText("footer"), /Sectors bezocht/);
+  assert.match(await page.innerText("footer"), /Galaxy · \d+ \(alle Missions\)/);
+  await button("English").click();
+  assert.equal(await button(firstLabel).getAttribute("aria-pressed"), "true");
+  assert.equal(await button("Sectors").getAttribute("aria-pressed"), "true");
+  assert.equal(reads.length, 3);
+  await button("Nederlands").click();
+  await page.route("**/v1/missions", route => route.fulfill({ json: { accountId: owner, missions: [] } }));
+  await button("Missions vernieuwen").click();
+  await page.getByText("Nog geen opgeslagen Missions.").waitFor();
+  await page.route("**/v1/missions", route => route.fulfill({ status: 403 }));
+  await button("Missions vernieuwen").click();
+  assert.equal(await page.getByRole("alert").innerText(), "Kan de Missions niet laden.");
+  await button("English").click();
+  assert.equal(await page.getByRole("alert").innerText(), "Could not load Missions.");
+});
+
+test("Dutch devices, pairing instructions and account actions", async (t) => {
+  const { page, button, replies } = await staging(t, true, { locale: "nl" });
+  assert.ok(await button("Apparaten").isVisible());
+  await button("Passkey toevoegen").click();
+  assert.ok(await page.getByLabel("Huidig wachtwoord").isVisible());
+  await button("Annuleren").click();
+  await button("Apparaten").click();
+  await page.getByRole("region", { name: "Mijn apparaten" }).getByText("Geen gekoppelde apparaten.").waitFor();
+  await button("Apparaat koppelen").click();
+  await page.getByLabel("Koppelcode").fill("123");
+  await button("Code controleren").click();
+  assert.equal(await page.getByRole("alert").innerText(), "Voer precies acht cijfers in.");
+  const data = invitation();
+  replies.push({ json: data }, { json: { state: "approved", comparison, expiresAt: data.expiresAt } });
+  await page.getByLabel("Koppelcode").fill(code);
+  await button("Code controleren").click();
+  await button("Apparaat goedkeuren").click();
+  await page.getByText(comparison).waitFor();
+  assert.match(await page.getByRole("dialog").innerText(), /Vergelijk alle zes cijfers/);
+  replies.push({ status: 204 }, { status: 503 });
+  await button("Annuleren").click();
+  await button("Uitloggen").click();
+  assert.match(await page.getByRole("alert").innerText(), /Uitloggen is niet gelukt/);
+  await button("English").click();
+  assert.equal(await page.getByRole("alert").innerText(), "Could not log out. Try again.");
+});
+
 // Synthetic same-origin API fixtures, not a live staging integration.
-async function staging(t, session = false) {
+async function staging(t, session = false, { policy, locale = "en-US" } = {}) {
   const browser = await chromium.launch({
     args: chrome.args,
     executablePath: await chrome.executablePath(),
   });
   t.after(() => browser.close());
-  const page = await browser.newPage({ viewport: { width: 360, height: 720 } });
+  const page = await browser.newPage({ locale, viewport: { width: 360, height: 720 } });
   page.setDefaultTimeout(2500);
   const origin = "https://jetpack.test";
   const posts = [];
@@ -446,6 +639,7 @@ async function staging(t, session = false) {
     if (url.pathname === "/")
       return route.fulfill({
         path: new URL("../dist/index.html", import.meta.url).pathname,
+        headers: policy ? { "Content-Security-Policy": policy } : {},
       });
     if (url.pathname === "/v1/me" && request.method() === "GET") {
       return route.fulfill(
