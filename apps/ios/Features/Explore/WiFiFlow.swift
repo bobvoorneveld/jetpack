@@ -361,6 +361,21 @@ struct WiFiFlow {
   enum Step { case idle, searching, devices, connecting, networks, sending, success, failed }
   private(set) var step = Step.idle
   func screen(replaying: Bool) -> Step { step == .sending && replaying ? .networks : step }
+
+  func canManageSavedTrusts(restarting: Bool) -> Bool {
+    guard !restarting else { return false }
+    switch step {
+    case .idle, .failed, .devices, .networks, .success: return true
+    case .searching, .connecting, .sending: return false
+    }
+  }
+
+  func canRemember(report: String, authenticated: Bool, busy: Bool) -> Bool {
+    let fields = report.prefix { !$0.isNewline }.split(separator: " ")
+    return (step == .networks || step == .success) && !busy && authenticated &&
+      fields.contains("setup:0") && fields.contains("wc:1") &&
+      Self.pairing(report)?.active != true && LocalTrustStatus.parse(report) == .open
+  }
   mutating func canSendReplay(sessionActive: Bool, command: String?) -> Bool {
     guard sessionActive, command != nil else {
       fail(.disconnect, category: .transport)
