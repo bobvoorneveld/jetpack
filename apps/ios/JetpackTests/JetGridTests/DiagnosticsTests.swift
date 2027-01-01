@@ -68,14 +68,19 @@ import Testing
 }
 
 @Test func diagnosticTransportLabelsInBothLanguages() throws {
+  #if SWIFT_PACKAGE && os(macOS)
   let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
     .deletingLastPathComponent().deletingLastPathComponent()
+    .appending(path: "Resources/Localization")
+  #else
+  let root = try #require(Bundle.main.resourceURL)
+  #endif
   let labels: [(UInt8, String, String)] = [
     (38, "Transport errno", "Transport-errno"), (39, "ESP-TLS result", "ESP-TLS-resultaat"),
     (40, "mbedTLS error code", "mbedTLS-foutcode"), (41, "mbedTLS verification flags", "mbedTLS-verificatievlaggen")
   ]
   for language in ["en", "nl"] {
-    let url = root.appending(path: "Resources/Localization/\(language).lproj/Localizable.strings")
+    let url = root.appending(path: "\(language).lproj/Localizable.strings")
     let strings = try PropertyListDecoder().decode([String: String].self, from: Data(contentsOf: url))
     for (id, key, dutch) in labels {
       #expect(JetpackDiagnosticEvent(rawValue: id)?.labelKey == key)
