@@ -165,28 +165,34 @@ def exercise(sql, running, enabled, request, headers, user, other):
                    + b64decode(packet['nonce']) + packet['expiresAt'].to_bytes(8, 'big'))
         return {'nonce': packet['nonce'], 'signature': b64(signer.sign(message))}
 
-    def exchange(signed, enrollment):
-        data = call('devices/token', signed)
-        assert data.get('deviceId') == enrollment['deviceId'], 'P3 missing or mismatched enrollment deviceId'
-        assert set(data) == {'token', 'expiresAt', 'deviceId'}
-        return data
+    token_path = 'devices/token'
+    discoveries = '/v1/device/discoveries'
+
+    def exchange(signed, enrollment, owner):
+        start = time.time()
+        session_data = call(token_path, signed)
+        assert session_data.get('deviceId') == enrollment['deviceId'], 'P3 missing or mismatched enrollment deviceId'
+        assert set(session_data) == {'token', 'expiresAt', 'deviceId'}
+        token = session_data['token']
+        assert len(b64decode(token + '=', validate=True)) == 32
+        assert type(session_data['expiresAt']) is int
+        assert int(start) + 900 <= session_data['expiresAt'] <= int(time.time()) + 900
+        predicate = f"token_digest=decode('{hashlib.sha256(token.encode()).hexdigest()}', 'hex')"
+        assert sql(f"""SELECT count(*) FROM sessions WHERE {predicate} AND user_id='{owner}'
+                    AND device_id='{session_data['deviceId']}' AND revoked_at IS NULL
+                    AND extract(epoch FROM expires_at)={session_data['expiresAt']}""") == '1'
+        # A legacy consumer needs only the token, not a client-supplied device ID.
+        assert request('GET', discoveries, {'Authorization': 'Bearer ' + token})[0] == 200
+        return token, predicate
 
     def check_access():
         packet = access_challenge()
         assert packet['nonce'] != access_challenge()['nonce']
         print('PASS P3 fresh enrolled device challenge', flush=True)
-
-        token_path = 'devices/token'
         signed = access_proof(packet)
-        start = time.time()
-        session_data = exchange(signed, receipt)
-        token = session_data['token']
-        assert len(b64decode(token + '=', validate=True)) == 32
-        assert int(start) + 900 <= session_data['expiresAt'] <= int(time.time()) + 900
-        predicate = f"token_digest=decode('{hashlib.sha256(token.encode()).hexdigest()}', 'hex')"
-        assert sql(f"""SELECT count(*) FROM sessions WHERE {predicate} AND user_id='{user}'
-                    AND device_id='{receipt['deviceId']}' AND revoked_at IS NULL
-                    AND extract(epoch FROM expires_at)={session_data['expiresAt']}""") == '1'
+        call(token_path, dict(signed, deviceId=str(uuid.uuid4())), expected=400)
+        call(token_path, dict(signed, signature='invalid'), expected=400)
+        token, predicate = exchange(signed, receipt, user)
         assert request('GET', '/v1/me', {'Authorization': 'Bearer ' + token})[0] == 401
         inventory(alice | {'Cookie': '__Host-jetpack=' + token}, 401)
         call(token_path, signed, expected=401)
@@ -245,13 +251,15 @@ def exercise(sql, running, enabled, request, headers, user, other):
         call('devices/challenge', {'fingerprint': b64(bytes(32))}, expected=429)
         sql('TRUNCATE pairing_attempts')
         print('PASS P3 separate source and fingerprint limits', flush=True)
-        assert exchange(access_proof(access_challenge()), receipt)['token'] != token
-        print('PASS P3 fresh session retains the P4 enrollment UUID', flush=True)
-        outstanding = access_proof(access_challenge())
-        return predicate, outstanding, token_path
+        fresh, fresh_row = exchange(access_proof(access_challenge()), receipt, user)
+        assert fresh != token
+        sql(f"UPDATE sessions SET expires_at=now()-interval '1 second' WHERE {fresh_row}")
+        call('device/discoveries', None, {'Authorization': 'Bearer ' + fresh}, 401, 'GET')
+        print('PASS P3 exact session binding, token-only read, fresh enrollment continuity and expiry', flush=True)
+        return predicate, access_proof(access_challenge()), token
 
     with running(**enabled):
-        predicate, outstanding, token_path = check_access()
+        predicate, outstanding, token = check_access()
         route = 'devices/' + receipt['deviceId']
         call('pairings', create, expected=409)
         call(route, None, bob, 404, 'DELETE')
@@ -285,7 +293,8 @@ def exercise(sql, running, enabled, request, headers, user, other):
         replacement = call('devices/pair', ref, bob, 201)
         assert replacement['fingerprint'] == receipt['fingerprint']
         assert uuid.UUID(replacement['deviceId']) != uuid.UUID(receipt['deviceId'])
-        exchange(access_proof(access_challenge()), replacement)
+        exchange(access_proof(access_challenge()), replacement, other)
+        call('device/discoveries', None, {'Authorization': 'Bearer ' + token}, 401, 'GET')
         call('devices/' + replacement['deviceId'], None, bob, 204, 'DELETE')
         print('PASS P3 same key re-enrolled to another owner returns a new enrollment UUID', flush=True)
 
