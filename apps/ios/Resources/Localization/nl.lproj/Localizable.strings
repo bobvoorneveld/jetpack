@@ -86,6 +86,13 @@
 "First status reply" = "Eerste statusantwoord";
 "Timeout" = "Time-out";
 "Disconnected" = "Verbinding verbroken";
+"Explore" = "Verkennen";
+"Jetpack" = "Jetpack";
+"Rides" = "Ritten";
+"No local rides" = "Geen lokale ritten";
+"Local rides unavailable" = "Lokale ritten niet beschikbaar";
+"GPS points: %lld" = "Gps-punten: %lld";
+"Only rides stored on this iPhone appear here." = "Hier zie je alleen ritten die op deze iPhone zijn opgeslagen.";
 "Unavailable" = "Niet beschikbaar";
 "Permission denied" = "Toegang geweigerd";
 "Transport failure" = "Transportfout";

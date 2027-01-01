@@ -6,6 +6,14 @@ Upgrades keep existing Missions recorded by older app versions readable on the m
 
 If the Mission store cannot be read or decoded, the app reports the load failure and disables **Start over**. It leaves the store untouched so a recoverable or older file cannot be deleted as an apparently empty map. A failed reset also leaves the current map and Mission store unchanged and reports the failure.
 
+## Companion navigation
+
+**Explore** keeps the map, layer selection and map style. In Debug builds, open **Jetpack debug** from the Explore menu even when offline. The raised **Jetpack** button stays disabled in this version. A saved pairing alone does not establish a live connection.
+
+**Rides** lists local Missions by start time, newest first, with a GPS point count across segments. Points without a Mission ID still contribute to the map but do not create rides. Switching tabs stops map location updates while Rides is visible and never rewrites or uploads the track file. An unreadable store shows an error rather than an empty list.
+
+Run `swift test -j 1 --filter CompanionTests` for navigation state, local ride summaries, reset handling and English/Dutch labels. Check tab layout, VoiceOver and sheet presentation separately on iOS.
+
 ## Verify on macOS
 
 From `apps/ios`, run `swift test -j 2` for the package tests. These do not build the complete iPhone app. Open `Jetpack.xcodeproj` in Xcode and build the `Jetpack` scheme separately. Keep signing overrides local. Installation and physical testing are separate steps.

@@ -51,6 +51,13 @@
 "Timeout" = "Timeout";
 "Disconnect" = "Disconnect";
 "Disconnected" = "Disconnected";
+"Explore" = "Explore";
+"Jetpack" = "Jetpack";
+"Rides" = "Rides";
+"No local rides" = "No local rides";
+"Local rides unavailable" = "Local rides unavailable";
+"GPS points: %lld" = "GPS points: %lld";
+"Only rides stored on this iPhone appear here." = "Only rides stored on this iPhone appear here.";
 "Unavailable" = "Unavailable";
 "Permission denied" = "Permission denied";
 "Transport failure" = "Transport failure";
