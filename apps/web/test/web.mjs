@@ -18,13 +18,13 @@ const tracks = {
   [first]: [[[1, 1], [1.001, 1.001]], [[1.03, 1.02]]],
   [second]: [[[1.04, 1.04], [1.041, 1.041]]],
 };
-function saved(route) {
+function saved(route, ownerIndex = index) {
   const request = route.request();
   const accountId = request.headers()["x-jetpack-account"]?.toUpperCase();
   const id = new URL(request.url()).pathname.split("/")[3]?.toLowerCase();
   return route.fulfill({ json: id
     ? { accountId, id: id.toUpperCase(), segments: tracks[id] }
-    : { accountId, missions: accountId === owner.toUpperCase() ? index : index.slice(1) },
+    : { accountId, missions: accountId === owner.toUpperCase() ? ownerIndex : index.slice(1) },
   });
 }
 const firstLabel = "Mission 1 · 1970-01-02 00:00:00 UTC";
@@ -59,6 +59,33 @@ test("private map draws only owner segments and isolates a selected Mission", as
   assert.match(await page.innerText("body"), /Enter exactly eight digits/);
   await button("Cancel").click();
   assert.deepEqual(external, []);
+});
+
+test("owner reload adds a newly committed Mission without changing the other account's map", async (t) => {
+  const ownerIndex = index.slice(1);
+  const { page, button, reads } = await staging(t, true, { ownerIndex });
+  const rows = page.getByRole("button", { name: /^Mission \d+ ·/ });
+  async function checkMap(account, ids, sparks, sectors) {
+    await page.locator(".field").waitFor();
+    assert.deepEqual(reads.splice(0), ["/v1/missions", ...ids.map(id => `/v1/missions/${id}`)]
+      .map(path => ["GET", path, "1", account, undefined]));
+    const hasNewMission = ids.includes(first);
+    assert.deepEqual(await rows.evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label"))),
+      hasNewMission ? [firstLabel, "Mission 2 · 1970-01-01 00:00:00 UTC"] : [replacementLabel]);
+    for (const [layer, count] of [["Sparks", sparks], ["Sectors", sectors]]) {
+      await button(layer).click();
+      assert.equal(await page.locator("polygon.visited").count(), count);
+      assert.equal(await page.locator("circle.singleton").count(), hasNewMission ? 1 : 0);
+    }
+  }
+  await checkMap(owner, [second], 1, 1);
+  ownerIndex.unshift(index[0]); // Simulate finalization while the old map is open.
+  await page.reload();
+  await checkMap(owner, [first, second], 5, 3);
+
+  await page.route("**/v1/me", route => route.fulfill({ json: { id: other } }));
+  await page.reload();
+  await checkMap(other, [second], 1, 1);
 });
 
 test("Mission timestamps beyond Date range leave both routes available", async (t) => {
@@ -619,7 +646,7 @@ test("Dutch devices, pairing instructions and account actions", async (t) => {
 });
 
 // Synthetic same-origin API fixtures, not a live staging integration.
-async function staging(t, session = false, { policy, locale = "en-US" } = {}) {
+async function staging(t, session = false, { policy, locale = "en-US", ownerIndex } = {}) {
   const browser = await chromium.launch({
     args: chrome.args,
     executablePath: await chrome.executablePath(),
@@ -660,7 +687,7 @@ async function staging(t, session = false, { policy, locale = "en-US" } = {}) {
       const headers = request.headers();
       reads.push([request.method(), url.pathname + url.search, headers["x-jetpack-csrf"],
         headers["x-jetpack-account"], headers.authorization]);
-      return saved(route);
+      return saved(route, ownerIndex);
     }
     const headers = request.headers();
     posts.push([

@@ -18,6 +18,8 @@ After building, run `node --test --test-name-pattern='embedded iOS|language pref
 
 The [gateway integration test](../../infra/staging/device_chain.py) checks the paused synthetic Mission after sign-in and reload: **Sparks** must show `1 Spark visited` and **Sectors** must show `1 Sector visited`.
 
+After building, run `node --test --test-name-pattern='owner reload' test/web.mjs` to check a change while the dashboard is open. The browser fixture adds a Mission to the owner's index, not through an upload. Reload must fetch the new detail and show both Missions, with visited cells increasing from 1 to 5 Sparks and 1 to 3 Sectors. Reloading as another account must neither request nor display the new Mission and must show only that account's single Spark and Sector.
+
 In both languages the map uses **Spark** or **Sector** for one visit and the plural for zero or multiple cells. A Mission without positions shows zero visits; an unavailable layer shows no count. Each Mission button keeps its number and UTC start label as its accessible name. Its accessible description gives the visible duration and GPS fix count. The browser tests check these descriptions in Chromium’s accessibility tree before and after switching languages.
 
 **Missions** lists saved recordings by UTC start time, duration (minutes:seconds) and fix count. Select one to fit and highlight its route, or **All Missions** for the complete map. **Refresh Missions** reloads the account’s data after sync. There are no sample routes, public track links or editing controls. Points and hexagons are projected locally in Web Mercator, north up. No external tiles or geocoding are requested. A dot marks a single fix; separate segments and separate Missions are never connected.
