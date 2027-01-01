@@ -1,29 +1,55 @@
 #pragma once
 #include "BenchPairFlow.h"
+#include "Diagnostics.h"
 #include <atomic>
 #ifndef PAIR_RUNTIME_HOST
 #include "BenchPairClient.h"
 #include "BenchPairTLS.h"
+#ifdef JETPACK_NVS_SIGNER
+#include "BenchPairSigner.h"
+#endif
 #endif
 namespace pairRun {
 using namespace benchFlow;
 inline benchFlow::Flow flow;
+#ifdef JETPACK_NVS_SIGNER
+inline benchSigner::NvsSigner signer;
+inline benchPair::Client client(signer);
+#else
 inline benchPair::Client client;
+#endif
 inline std::atomic<bool> finished{false};
 inline Job work;
 inline uint32_t launched;
 inline uint64_t timestamp;
 inline bool success;
 inline bool busy(){return flow.active() || flow.running!=Job::none;}
+using benchTLS::event;
+
+inline bool startEnrollment() {
+#ifdef JETPACK_NVS_SIGNER
+  if (!timestamp || !signer.enroll()) return false;
+#endif
+  return client.start(timestamp);
+}
 
 // Exclusive client access until release publication. No network I/O in BLE or loop.
 inline void worker(void*) {
+  event(16);
   char response[769]{};
-  const bool ready=work==Job::create?client.start(timestamp):
+  const bool ready=work==Job::create?startEnrollment():
     work==Job::poll?client.poll(timestamp):work==Job::sign?client.accept(timestamp):
     work==Job::cancel && client.cancel(timestamp);
+  if (!ready) event(17);
   const int code=ready?benchTLS::post(client.path(),client.body(),client.secret(),timestamp,response,sizeof response):-1;
-  success=code>=0 && client.receive(code,response,timestamp+uint32_t(millis()-launched)/1000);
+  int32_t failureDetail=0, expiryDelta=0;
+  bool expiryParsed=false;
+  success=code>=0 && client.receive(code,response,timestamp+uint32_t(millis()-launched)/1000,
+                                    &failureDetail,&expiryDelta,&expiryParsed);
+  if (!success && failureDetail) {
+    event(27,failureDetail);
+    if (expiryParsed) event(27,1000000+expiryDelta);
+  }
   sodium_memzero(response,sizeof response);
   finished.store(true,std::memory_order_release);
   vTaskDelete(nullptr);
@@ -52,8 +78,11 @@ inline void tick(uint32_t now,bool online,bool down) {
     const Job job=flow.next(now,online,down);
     if (job!=Job::none) {
       work=job; launched=now; timestamp=flow.utc(now);
-      if (xTaskCreate(worker,"bench-pair",16384,nullptr,1,nullptr)!=pdPASS)
+      event(14);
+      if (xTaskCreate(worker,"bench-pair",16384,nullptr,1,nullptr)!=pdPASS) {
+        event(15);
         flow.done(job,false,now,0,false);
+      }
     }
   }
   if (!busy()) client.clear();

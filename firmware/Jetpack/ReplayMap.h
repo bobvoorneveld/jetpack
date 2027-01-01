@@ -47,8 +47,8 @@ struct Edge {
   }
 };
 inline void raster(Point p) {
-  auto& pixels=simmap::map;
-  std::memset(pixels,0,sizeof pixels);
+  if (!simmap::ready()) return;
+  std::memset(simmap::map,0,simmap::mapBytes());
   int row=lroundf(p.y/h);
   for (int r=row-4;r<=row+4;++r) {
     int col=lroundf(p.x-.5f*r);

@@ -10,6 +10,10 @@ If the Mission store cannot be read or decoded, the app reports the load failure
 
 From `apps/ios`, run `swift test -j 2` for the package tests. These do not build the complete iPhone app. Open `Jetpack.xcodeproj` in Xcode and build the `Jetpack` scheme separately. Keep signing overrides local. Installation and physical testing are separate steps.
 
+Build 26 searches for saved Jetpacks when the sheet opens, without requesting camera access. **Add Jetpack** opens the QR scanner from idle, failed and device-list states; an unsupported or denied camera falls back to manual display-code entry. The QR result triggers a fresh Bluetooth discovery and connects only when the advertised name exactly matches the QR identity. After an explicit QR or manual add reaches an authenticated `lt:open` bootstrap status, local enrollment starts automatically once for configured firmware (`setup:0 wc:1`) or new firmware (`setup:1 wc:0`). It never starts for saved reconnects, stale callbacks, cancellation, or later status polls. Compare the six physical BOOT digits and cancel on any mismatch. There is no Remember action and no automatic server pairing.
+
+Wi-Fi setup is optional. For new firmware it becomes available after local trust is verified and remains accessible later; choosing to wait does not affect local enrollment or saved reconnect.
+
 ## Hardware replay (Debug only)
 
 Use the [round display firmware](../../firmware/README.md), not the separate GPS or Wi-Fi experiments. Connect over Bluetooth, choose a timestamped synthetic GPX in Files, wait for the transfer confirmation, then select **Geladen route afspelen** in the Dutch UI. **Start simulatie** is a different action. The transfer uses Bluetooth, not Wi-Fi, and is limited to the first 10 km. Check pause, resume, stop and the end state on the device. Never publish tracks, pairing codes or diagnostic screenshots.
@@ -18,6 +22,20 @@ Bluetooth access, Wi-Fi association and account enrollment are separate. A succe
 
 ## Local trust restart
 
+Both discovery paths require a matching local name in the Bluetooth advertisement. A cached name alone no longer creates a row. If iOS supplies no local name, repeat the scan. Verify that distinct advertised Jetpacks remain visible; the SDK indexes by name and cannot distinguish identical names.
+
+Build 25 also checks the newly queued key if a status request times out or the Bluetooth transport drops while waiting for confirmation. This is not a successful pairing until the exact saved Jetpack authenticates again. The app does not resend enrollment or bypass BOOT. Test on hardware with Wi-Fi disconnected, compare both codes locally, confirm with BOOT and wait for verified trust without a manual search.
+
+Saved Jetpacks is also available while disconnected, after a failed connection and in the device list. Forgetting a key requires confirmation and only affects this iPhone. Wait for automatic restart recovery to finish before managing keys.
+
+Build 26 performs local enrollment over authenticated bootstrap Bluetooth even with `WiFi:off`. Configured firmware (`setup:0 wc:1`) and new firmware (`setup:1 wc:0`) must offer `lt:open`. Compare all six digits locally and press BOOT only on a match. This does not link a server account.
+
+Build 27 also checks for a saved pairing when the 45-second enrollment deadline expires after `QUEUED` without a final status. It uses the same bounded reconnect attempts, never resends enrollment and does not infer trust from a timeout. Explicit cancellation prevents this recovery. To check for timing issues, repeat fresh QR/BOOT enrollment with the sheet open and record whether trust is verified without reopening it. Test saved reconnects separately.
+
 Firmware 0.5.13 restarts about three seconds after it saves local trust. Keep the Jetpack sheet open. Build 23 ends the bootstrap connection when it receives authenticated `lt:saved`, waits five seconds, then searches again for the exact newly saved device. It retries discovery or transport failures twice. Controls stay disabled until a Security 2 session returns `lt:trusted`.
 
 Automatic reconnect never falls back to QR pairing and never removes the saved credential. Closing the sheet or starting another search cancels pending restart work. If all three attempts fail, use **Find Jetpack** to start a new attempt.
+
+## Diagnostics
+
+Debug builds show a Diagnostics section only for a saved Jetpack whose encrypted BLE session has returned `lt:trusted`. It uses the existing `jp-debug` channel and does not require Wi-Fi. Fetching starts with `log:0`, follows ordered pages of at most five typed records, freezes the initial end sequence, ignores newer events, and stops at 100 records. The app rejects non-ASCII, malformed, stale, old-firmware, and timed-out responses. It never displays raw firmware text. The sanitized records can be copied or shared as a text file. Clearing the device log requires confirmation and only succeeds on an exact `CLEARED` reply.
