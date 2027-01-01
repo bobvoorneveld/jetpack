@@ -53,6 +53,22 @@ struct LocalTrustFlow {
   private(set) var credential: LocalTrustCredential?
   private(set) var phase: Phase = .idle
   var isTrusted: Bool { phase == .trusted }
+  private var enrollmentQueued = false
+  private var awaitingPhysicalDecision = false
+  var interruptedEnrollment: LocalTrustCredential? {
+    guard enrollmentQueued else { return nil }
+    switch phase {
+    case .polling, .waiting: return credential
+    default: return nil
+    }
+  }
+
+  func recoveryKey(stage: BenchDiagnosticStage, category: BenchDiagnosticErrorCategory) -> LocalTrustCredential? {
+    if stage == .timeout && category == .timeout { return interruptedEnrollment }
+    guard category == .transport || category == .linkFailure,
+          stage == .disconnect || stage == .firstStatusReply else { return nil }
+    return interruptedEnrollment
+  }
 
   init(credential: LocalTrustCredential? = nil) {
     self.credential = credential
@@ -68,7 +84,9 @@ struct LocalTrustFlow {
   @discardableResult mutating func acceptReply(_ reply: String?) -> LocalTrustCredential? {
     guard phase == .sending else { return nil }
     switch reply {
-    case "QUEUED": phase = .polling
+    case "QUEUED":
+      enrollmentQueued = true
+      phase = .polling
     case "ERR", "BUSY":
       let rejected = credential
       credential = nil
@@ -81,13 +99,24 @@ struct LocalTrustFlow {
 
   @discardableResult mutating func resume(report: String) -> LocalTrustStatus? {
     guard let status = LocalTrustStatus.parse(report) else { return nil }
+    if [.saved, .trusted, .error, .off].contains(status) { enrollmentQueued = false }
     switch status {
+    case .open where awaitingPhysicalDecision:
+      credential = nil
+      enrollmentQueued = false
+      phase = .cancelled
     case .open: if phase == .ambiguous { phase = .sending }
-    case .waiting(let code): phase = .waiting(code)
+    case .waiting(let code):
+      awaitingPhysicalDecision = awaitingPhysicalDecision || enrollmentQueued
+      phase = .waiting(code)
+      return status
     case .saved: phase = .saved
     case .trusted: phase = credential == nil ? .failed : .trusted
-    case .error, .off: phase = .failed
+    case .error, .off:
+      if status == .error && awaitingPhysicalDecision { credential = nil }
+      phase = .failed
     }
+    awaitingPhysicalDecision = false
     return status
   }
 
@@ -96,11 +125,14 @@ struct LocalTrustFlow {
       if case .waiting = phase { return true }
       return false
     }() else { return nil }
+    enrollmentQueued = false
     phase = .cancelled
     return "tstop"
   }
 
   mutating func disconnect() {
+    awaitingPhysicalDecision = false
+    enrollmentQueued = false
     if phase == .trusted { phase = .idle }
   }
 }
@@ -209,6 +241,21 @@ struct BenchQueue<Action> {
   mutating func finish() -> Action? {
     defer { self = Self() }
     return pending
+  }
+}
+
+struct BenchAutoEnrollment {
+  private(set) var attempted = false
+
+  func eligible(report: String, source: BenchPairingSource?, authenticated: Bool) -> Bool {
+    !attempted && WiFiFlow.canAutomaticallyEnroll(
+      report: report, source: source, authenticated: authenticated, attempted: false)
+  }
+
+  mutating func consume() -> Bool {
+    guard !attempted else { return false }
+    attempted = true
+    return true
   }
 }
 
@@ -341,12 +388,31 @@ enum BenchDiagnosticLog: String, CaseIterable {
 }
 
 struct WiFiFlow {
+  struct QRTarget: Equatable {
+    let name: String
+    let proof: String
+  }
+
   static func scan(_ text: String, _ name: String) -> String? {
     guard device(name) else { return nil }
     let fields = text.split(separator: ":", omittingEmptySubsequences: false)
     guard fields.count == 3, fields[0] == "JP", fields[1] == name.suffix(4) else { return nil }
     let proof = String(fields[2])
     return newCode(proof) || code(proof) ? proof : nil
+  }
+
+  static func qrTarget(_ text: String) -> QRTarget? {
+    let fields = text.split(separator: ":", omittingEmptySubsequences: false)
+    guard fields.count == 3, fields[0] == "JP", fields[1].count == 4,
+          fields[1].allSatisfy({ "0123456789ABCDEF".contains($0) }) else { return nil }
+    let name = "PROV_JP" + fields[1]
+    guard device(name), let proof = scan(text, name) else { return nil }
+    return QRTarget(name: name, proof: proof)
+  }
+
+  static func qrMatch(_ target: QRTarget?, advertised: String?) -> String? {
+    guard let target, advertised == target.name else { return nil }
+    return target.proof
   }
 
   static func manual(_ text: String, _ name: String) -> String? {
@@ -361,6 +427,37 @@ struct WiFiFlow {
   enum Step { case idle, searching, devices, connecting, networks, sending, success, failed }
   private(set) var step = Step.idle
   func screen(replaying: Bool) -> Step { step == .sending && replaying ? .networks : step }
+
+  func canManageSavedTrusts(restarting: Bool) -> Bool {
+    guard !restarting else { return false }
+    switch step {
+    case .idle, .failed, .devices, .networks, .success: return true
+    case .searching, .connecting, .sending: return false
+    }
+  }
+
+  func canRemember(report: String, authenticated: Bool, busy: Bool) -> Bool {
+    guard (step == .networks || step == .success) && !busy && authenticated else { return false }
+    let fields = report.prefix { !$0.isNewline }.split(separator: " ")
+    let legacyConfigured = fields.contains("setup:0") && fields.contains("wc:1")
+    return (legacyConfigured && Self.pairing(report)?.active != true && LocalTrustStatus.parse(report) == .open) ||
+      Self.canAutomaticallyEnroll(report: report, source: diagnosticSource,
+                                  authenticated: authenticated, attempted: false)
+  }
+
+  static func canAutomaticallyEnroll(
+    report: String,
+    source: BenchPairingSource?,
+    authenticated: Bool,
+    attempted: Bool
+  ) -> Bool {
+    guard !attempted, authenticated, source == .qr || source == .manual else { return false }
+    let fields = report.prefix { !$0.isNewline }.split(separator: " ")
+    let configured = fields.contains("setup:0") && fields.contains("wc:1")
+    let newFirmware = fields.contains("setup:1") && fields.contains("wc:0")
+    return (configured || newFirmware) && Self.pairing(report)?.active != true &&
+      LocalTrustStatus.parse(report) == .open
+  }
   mutating func canSendReplay(sessionActive: Bool, command: String?) -> Bool {
     guard sessionActive, command != nil else {
       fail(.disconnect, category: .transport)
@@ -380,6 +477,9 @@ struct WiFiFlow {
   }
   private(set) var diagnosticTimeoutOperation: String?
   private var generation = 0
+  static func acceptsDiscovery(_ name: String, advertised: String?) -> Bool {
+    advertised == name && (device(name) || trustedDevice(name))
+  }
   static func device(_ name: String) -> Bool {
     name.hasPrefix("PROV_JP") && name.count == 11 && name.suffix(4).allSatisfy { "0123456789ABCDEF".contains($0) }
   }
