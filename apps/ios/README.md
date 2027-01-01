@@ -38,4 +38,8 @@ Automatic reconnect never falls back to QR pairing and never removes the saved c
 
 ## Diagnostics
 
+For a failed Mission sync connection, D1 events `19` and `20` repeat one open result. They do not prove a TLS failure. Newer firmware also reports transport errno (`38`) and the ESP-TLS result (`39`). Zero means no code was retained, not success. `-1` means unavailable; `259` (`0x103`) for `39` indicates an invalid TLS error handle. The mbedTLS error code (`40`) and verification bitmask (`41`) appear only when nonzero.
+
+Run `swift test -j 1 --filter diagnostic` to check older and mixed D1 pages, signed 32-bit details, English and Dutch labels, and rejection of unknown IDs or malformed records.
+
 Debug builds show a Diagnostics section only for a saved Jetpack whose encrypted BLE session has returned `lt:trusted`. It uses the existing `jp-debug` channel and does not require Wi-Fi. Fetching starts with `log:0`, follows ordered pages of at most five typed records, freezes the initial end sequence, ignores newer events, and stops at 100 records. The app rejects non-ASCII, malformed, stale, old-firmware, and timed-out responses. It never displays raw firmware text. The sanitized records can be copied or shared as a text file. Clearing the device log requires confirmation and only succeeds on an exact `CLEARED` reply.

@@ -46,6 +46,10 @@ enum JetpackDiagnosticEvent: UInt8, CaseIterable, Sendable {
   case psramTotalKiB = 35
   case psramFreeKiB = 36
   case mapBufferExternal = 37
+  case transportErrno = 38
+  case espTLSResult = 39
+  case mbedTLSErrorCode = 40
+  case mbedTLSVerifyFlags = 41
 
   var labelKey: String {
     switch self {
@@ -86,6 +90,10 @@ enum JetpackDiagnosticEvent: UInt8, CaseIterable, Sendable {
     case .psramTotalKiB: "PSRAM total KiB"
     case .psramFreeKiB: "PSRAM free KiB"
     case .mapBufferExternal: "Map buffer external"
+    case .transportErrno: "Transport errno"
+    case .espTLSResult: "ESP-TLS result"
+    case .mbedTLSErrorCode: "mbedTLS error code"
+    case .mbedTLSVerifyFlags: "mbedTLS verification flags"
     }
   }
 }
@@ -161,7 +169,7 @@ struct JetpackDiagnosticPage: Equatable, Sendable {
     let fields = value.split(separator: ",", omittingEmptySubsequences: false)
     guard fields.count == 5,
           let seconds = decimal(fields[0], as: UInt16.self),
-          let eventID = decimal(fields[1], as: UInt8.self), (1...37).contains(eventID),
+          let eventID = decimal(fields[1], as: UInt8.self), JetpackDiagnosticEvent(rawValue: eventID) != nil,
           let detail = decimal(fields[2], as: Int32.self),
           let freeKiB = decimal(fields[3], as: UInt8.self),
           let largestKiB = decimal(fields[4], as: UInt8.self) else {

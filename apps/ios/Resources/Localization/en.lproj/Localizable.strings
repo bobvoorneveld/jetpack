@@ -149,3 +149,7 @@
 "PSRAM total KiB" = "PSRAM total KiB";
 "PSRAM free KiB" = "PSRAM free KiB";
 "Map buffer external" = "Map buffer external";
+"Transport errno" = "Transport errno";
+"ESP-TLS result" = "ESP-TLS result";
+"mbedTLS error code" = "mbedTLS error code";
+"mbedTLS verification flags" = "mbedTLS verification flags";
