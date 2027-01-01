@@ -53,6 +53,20 @@ struct LocalTrustFlow {
   private(set) var credential: LocalTrustCredential?
   private(set) var phase: Phase = .idle
   var isTrusted: Bool { phase == .trusted }
+  private var enrollmentQueued = false
+  var interruptedEnrollment: LocalTrustCredential? {
+    guard enrollmentQueued else { return nil }
+    switch phase {
+    case .polling, .waiting: return credential
+    default: return nil
+    }
+  }
+
+  func recoveryKey(stage: BenchDiagnosticStage, category: BenchDiagnosticErrorCategory) -> LocalTrustCredential? {
+    guard category == .transport || category == .linkFailure,
+          stage == .disconnect || stage == .firstStatusReply else { return nil }
+    return interruptedEnrollment
+  }
 
   init(credential: LocalTrustCredential? = nil) {
     self.credential = credential
@@ -68,7 +82,9 @@ struct LocalTrustFlow {
   @discardableResult mutating func acceptReply(_ reply: String?) -> LocalTrustCredential? {
     guard phase == .sending else { return nil }
     switch reply {
-    case "QUEUED": phase = .polling
+    case "QUEUED":
+      enrollmentQueued = true
+      phase = .polling
     case "ERR", "BUSY":
       let rejected = credential
       credential = nil
@@ -81,6 +97,7 @@ struct LocalTrustFlow {
 
   @discardableResult mutating func resume(report: String) -> LocalTrustStatus? {
     guard let status = LocalTrustStatus.parse(report) else { return nil }
+    if [.saved, .trusted, .error, .off].contains(status) { enrollmentQueued = false }
     switch status {
     case .open: if phase == .ambiguous { phase = .sending }
     case .waiting(let code): phase = .waiting(code)
@@ -96,11 +113,13 @@ struct LocalTrustFlow {
       if case .waiting = phase { return true }
       return false
     }() else { return nil }
+    enrollmentQueued = false
     phase = .cancelled
     return "tstop"
   }
 
   mutating func disconnect() {
+    enrollmentQueued = false
     if phase == .trusted { phase = .idle }
   }
 }
@@ -361,6 +380,21 @@ struct WiFiFlow {
   enum Step { case idle, searching, devices, connecting, networks, sending, success, failed }
   private(set) var step = Step.idle
   func screen(replaying: Bool) -> Step { step == .sending && replaying ? .networks : step }
+
+  func canManageSavedTrusts(restarting: Bool) -> Bool {
+    guard !restarting else { return false }
+    switch step {
+    case .idle, .failed, .devices, .networks, .success: return true
+    case .searching, .connecting, .sending: return false
+    }
+  }
+
+  func canRemember(report: String, authenticated: Bool, busy: Bool) -> Bool {
+    let fields = report.prefix { !$0.isNewline }.split(separator: " ")
+    return (step == .networks || step == .success) && !busy && authenticated &&
+      fields.contains("setup:0") && fields.contains("wc:1") &&
+      Self.pairing(report)?.active != true && LocalTrustStatus.parse(report) == .open
+  }
   mutating func canSendReplay(sessionActive: Bool, command: String?) -> Bool {
     guard sessionActive, command != nil else {
       fail(.disconnect, category: .transport)
@@ -380,6 +414,9 @@ struct WiFiFlow {
   }
   private(set) var diagnosticTimeoutOperation: String?
   private var generation = 0
+  static func acceptsDiscovery(_ name: String, advertised: String?) -> Bool {
+    advertised == name && (device(name) || trustedDevice(name))
+  }
   static func device(_ name: String) -> Bool {
     name.hasPrefix("PROV_JP") && name.count == 11 && name.suffix(4).allSatisfy { "0123456789ABCDEF".contains($0) }
   }

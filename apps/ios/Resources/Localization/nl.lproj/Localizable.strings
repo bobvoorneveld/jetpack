@@ -110,6 +110,7 @@
 "Compare this code with Jetpack: %@" = "Vergelijk deze code met Jetpack: %@";
 "Press BOOT on Jetpack only if both six-digit codes match." = "Druk alleen op BOOT op Jetpack als beide zescijferige codes gelijk zijn.";
 "Cancel remembering" = "Onthouden annuleren";
+"Checking whether Jetpack saved the pairing…" = "Controleren of Jetpack de koppeling heeft opgeslagen…";
 "Jetpack is restarting. Reconnecting automatically…" = "Jetpack herstart. De verbinding wordt automatisch hersteld…";
 "Jetpack restarted and reconnected securely." = "Jetpack is herstart en veilig opnieuw verbonden.";
 "Automatic reconnection stopped. Find Jetpack to try again." = "Automatisch opnieuw verbinden is gestopt. Zoek Jetpack om het opnieuw te proberen.";

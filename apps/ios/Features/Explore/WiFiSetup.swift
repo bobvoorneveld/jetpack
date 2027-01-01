@@ -2,6 +2,7 @@
 import SwiftUI
 import Combine
 import ESPProvision
+import CoreBluetooth
 import VisionKit
 import AVFoundation
 import UniformTypeIdentifiers
@@ -111,11 +112,26 @@ private struct LocalTrustKeychain {
     diagnosticLogger.debug("\(event.rawValue, privacy: .public)")
   }
 
+  var recoveringRestart: Bool { restartToken != nil }
+
+  private func recoverInterruptedEnrollment() -> Bool {
+    guard !requiresSavedTrust, let key = trust.interruptedEnrollment else { return false }
+    // A missing acknowledgement is not proof of persistence. Verify on a fresh session.
+    flow.cancel()
+    trust = LocalTrustFlow()
+    scheduleRestart(for: key)
+    restartMessage = String(localized: "Checking whether Jetpack saved the pairing…")
+    close(preserveRestart: true)
+    return true
+  }
+
   private func fail(_ stage: BenchDiagnosticStage, _ category: BenchDiagnosticErrorCategory, underlying: Error? = nil) {
     if let restartToken {
       retryRestart(restartToken)
       return
     }
+    if trust.recoveryKey(stage: stage, category: category) != nil,
+       recoverInterruptedEnrollment() { return }
     let alreadyFailed = flow.diagnosticFailureStage != nil
     flow.fail(stage, category: category, underlying: underlying)
     tearDownConnection()
@@ -182,11 +198,19 @@ private struct LocalTrustKeychain {
         self.retryRestart(restartToken)
         return
       }
+      if operation == "status", self.recoverInterruptedEnrollment() { return }
       self.flow.fail(.timeout, category: .timeout, operation: operation)
       self.tearDownConnection()
       self.log(.timeout)
     }
     return token
+  }
+
+  private func advertisedDevices(_ list: [ESPDevice]?) -> [ESPDevice] {
+    // The SDK may also return a cached peripheral name as a separate entry.
+    (list ?? []).filter {
+      WiFiFlow.acceptsDiscovery($0.name, advertised: $0.advertisementData?[CBAdvertisementDataLocalNameKey] as? String)
+    }
   }
 
   func search() {
@@ -199,7 +223,7 @@ private struct LocalTrustKeychain {
     manager.searchESPDevices(devicePrefix: "PROV_JP", transport: .ble, security: .secure2) { [weak self] list, error in
       DispatchQueue.main.async {
         guard let self, self.flow.receive(token, .devices) else { return }
-        self.devices = (list ?? []).filter { WiFiFlow.device($0.name) || WiFiFlow.trustedDevice($0.name) }
+        self.devices = self.advertisedDevices(list)
         if error != nil || self.devices.isEmpty {
           self.fail(.discovery, error == nil ? .unavailable : .transport)
           return
@@ -366,9 +390,13 @@ private struct LocalTrustKeychain {
     }
   }
 
+  var canRemember: Bool {
+    let bootstrap = !requiresSavedTrust && peer?.security == .secure2 && peer?.isSessionEstablished() == true
+    return trust.phase == .idle && flow.canRemember(report: report, authenticated: bootstrap, busy: busy)
+  }
+
   func remember() {
-    guard !busy, controlsAuthenticated, report.contains("WiFi:on"),
-          pairing?.active != true, LocalTrustStatus.parse(report) == .open,
+    guard canRemember,
           let credential = trustStore.create(),
           let command = trust.begin(credential, report: report) else { return }
     savedTrusts.append(credential)
@@ -407,7 +435,7 @@ private struct LocalTrustKeychain {
     ) { [weak self] list, error in
       DispatchQueue.main.async {
         guard let self, self.restartToken == token, self.flow.receive(scan, .devices) else { return }
-        let found = (list ?? []).filter { $0.name == self.restart.credential?.deviceName }
+        let found = self.advertisedDevices(list).filter { $0.name == self.restart.credential?.deviceName }
         guard error == nil,
               let credential = self.restart.select(from: found.map(\.name), token: token),
               let device = found.first else {
@@ -486,8 +514,16 @@ private struct LocalTrustKeychain {
     sendTrust(command)
   }
 
+  var canManageSavedTrusts: Bool {
+    guard flow.canManageSavedTrusts(restarting: restartToken != nil) else { return false }
+    switch trust.phase {
+    case .sending, .polling, .waiting: return flow.step == .idle || flow.step == .failed || flow.step == .devices
+    default: return true
+    }
+  }
+
   func forget(_ credential: LocalTrustCredential) {
-    guard trustStore.remove(credential) else { return }
+    guard canManageSavedTrusts, savedTrusts.contains(credential), trustStore.remove(credential) else { return }
     savedTrusts.removeAll { $0 == credential }
     rejectedTrustIDs.remove(credential.id)
     if trust.credential == credential {
@@ -680,7 +716,7 @@ struct WiFiSetup: View {
                 .font(.footnote).foregroundStyle(.secondary)
             }
           }
-          if link.trust.phase == .saved && link.flow.step == .idle {
+          if link.recoveringRestart || (link.trust.phase == .saved && link.flow.step == .idle) {
             EmptyView()
           } else {
             Text("Press BOOT after startup. Match the name on the display.")
@@ -781,7 +817,7 @@ struct WiFiSetup: View {
               case .open:
                 Text("Save this Jetpack on this iPhone for QR-free reconnection.")
                 Button("Remember Jetpack") { link.remember() }
-                  .disabled(link.busy || link.pairing?.active == true || !link.report.contains("WiFi:on"))
+                  .disabled(!link.canRemember)
               case .waiting(let code):
                 Text("Compare this code with Jetpack: \(code)")
                   .font(.title2.monospacedDigit())
@@ -797,15 +833,6 @@ struct WiFiSetup: View {
                 Text("Local trust is unavailable in this mode.")
               }
               if !link.trustMessage.isEmpty { Text(link.trustMessage).foregroundStyle(.red) }
-            }
-          }
-          if !link.savedTrusts.isEmpty {
-            Section("Saved Jetpacks") {
-              ForEach(link.savedTrusts, id: \.id) { credential in
-                Button("Forget \(credential.id)", role: .destructive) { forgetCredential = credential }
-              }
-              Text("Forgetting here removes only this iPhone's key. To revoke the key on Jetpack, hold BOOT for 5 seconds in the live idle screen until prompted. Release it, then press BOOT again to confirm. Wi-Fi, tracks, and server pairing stay unchanged.")
-                .font(.footnote).foregroundStyle(.secondary)
             }
           }
           if link.report.contains("setup:0 wc:1") {
@@ -825,6 +852,15 @@ struct WiFiSetup: View {
             }
           }
         default: ProgressView()
+        }
+        if link.canManageSavedTrusts && !link.savedTrusts.isEmpty {
+          Section("Saved Jetpacks") {
+            ForEach(link.savedTrusts, id: \.id) { credential in
+              Button("Forget \(credential.id)", role: .destructive) { forgetCredential = credential }
+            }
+            Text("Forgetting here removes only this iPhone's key. To revoke the key on Jetpack, hold BOOT for 5 seconds in the live idle screen until prompted. Release it, then press BOOT again to confirm. Wi-Fi, tracks, and server pairing stay unchanged.")
+              .font(.footnote).foregroundStyle(.secondary)
+          }
         }
       }
       .navigationTitle("Jetpack debug")
@@ -869,7 +905,7 @@ struct WiFiSetup: View {
       }
       .onReceive(timer) { _ in link.send("status") }
       .onChange(of: link.flow.step) { _, step in
-        if step == .idle && link.trust.phase == .saved { reconnect.clear() }
+        if step == .idle && (link.recoveringRestart || link.trust.phase == .saved) { reconnect.clear() }
         if step == .failed { parseTask?.cancel(); parseTask = nil }
       }
       .onDisappear { parseTask?.cancel(); parseTask = nil; link.close(); proof = ""; password = "" }
