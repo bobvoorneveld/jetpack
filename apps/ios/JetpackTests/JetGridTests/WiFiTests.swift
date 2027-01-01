@@ -2,6 +2,119 @@ import Foundation
 import Testing
 @testable import Jetpack
 
+@Test func discardOnlyConfirmedUnstoredEnrollment() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  for result in ["open", "error", "saved"] {
+    var trust = LocalTrustFlow()
+    _ = trust.begin(key, report: "GPS lt:open")
+    trust.acceptReply("QUEUED")
+    trust.resume(report: "GPS lt:wait:123456")
+    if result != "error" { _ = trust.cancel() }
+    #expect(trust.credential == key)
+    trust.resume(report: "GPS lt:\(result)")
+    #expect(trust.credential == (result == "saved" ? key : nil))
+  }
+  var existing = LocalTrustFlow(credential: key)
+  existing.resume(report: "GPS lt:error")
+  #expect(existing.credential == key)
+  #expect(WiFiFlow.pairing("GPS setup:1 wc:0 pc:1 ps:idle lt:trusted") == nil)
+}
+
+@Test func enrollmentDeadlineChecksOnlyTheQueuedKeyUnlessCancelled() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  var trust = LocalTrustFlow()
+  _ = trust.begin(key, report: "GPS lt:open")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == nil)
+  trust.acceptReply("QUEUED")
+  trust.resume(report: "GPS lt:wait:123456")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == key)
+  #expect(trust.cancel() == "tstop")
+  #expect(trust.recoveryKey(stage: .timeout, category: .timeout) == nil)
+}
+
+@Test func statusLinkLossBeforeDisconnectRecoversOnlyOnce() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "B", count: 64)))
+  var trust = LocalTrustFlow()
+  _ = trust.begin(key, report: "GPS lt:open")
+  trust.acceptReply("QUEUED")
+  trust.resume(report: "GPS lt:wait:123456")
+  let error = NSError(domain: "CBErrorDomain", code: 7)
+  let category = BenchDiagnosticErrorCategory.sdk(.transport, underlying: error)
+  #expect(trust.recoveryKey(stage: .firstStatusReply, category: .attributeFailure) == nil)
+  #expect(trust.recoveryKey(stage: .sdkConnection, category: category) == nil)
+  #expect(trust.recoveryKey(stage: .firstStatusReply, category: category) == key)
+  trust.disconnect()
+  #expect(trust.recoveryKey(stage: .disconnect, category: .transport) == nil)
+}
+
+@Test func discoveryRejectsCachedAliasesAndKeepsDistinctBroadcasts() {
+  let first = "PROV_JP0001", second = "PROV_JP0002", trusted = "PROV_JPT1234ABCD"
+  let scan: [(String, String?)] = [("PROV_JPFFFF", nil), (first, first), (second, second), (trusted, trusted)]
+  #expect(scan.filter { WiFiFlow.acceptsDiscovery($0.0, advertised: $0.1) }.map { $0.0 } == [first, second, trusted])
+  #expect(!WiFiFlow.acceptsDiscovery(trusted, advertised: nil))
+  #expect(!WiFiFlow.acceptsDiscovery(trusted, advertised: first))
+  #expect(!WiFiFlow.acceptsDiscovery("other", advertised: "other"))
+}
+
+@Test func interruptedEnrollmentOnlyRecoversThePendingKey() throws {
+  let key = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "A", count: 64)))
+  var trust = LocalTrustFlow()
+  #expect(trust.interruptedEnrollment == nil)
+  _ = trust.begin(key, report: "GPS lt:open")
+  #expect(trust.interruptedEnrollment == nil)
+  trust.acceptReply("QUEUED")
+  #expect(trust.interruptedEnrollment == key)
+  trust.resume(report: "GPS lt:wait:123456")
+  #expect(trust.interruptedEnrollment == key)
+  #expect(!trust.isTrusted)
+  var cancelled = trust
+  _ = cancelled.cancel()
+  cancelled.resume(report: "GPS lt:wait:123456")
+  #expect(cancelled.interruptedEnrollment == nil)
+  trust.resume(report: "GPS lt:error")
+  #expect(trust.interruptedEnrollment == nil)
+  var existing = LocalTrustFlow(credential: key)
+  existing.resume(report: "GPS lt:wait:123456")
+  #expect(existing.interruptedEnrollment == nil)
+}
+
+@Test func savedTrustManagementSurvivesDisconnectAndTransportFailure() {
+  var flow = WiFiFlow()
+  for step in [WiFiFlow.Step.idle, .failed, .devices, .networks, .success] {
+    _ = flow.begin(step)
+    #expect(flow.canManageSavedTrusts(restarting: false))
+    #expect(!flow.canManageSavedTrusts(restarting: true))
+  }
+  for step in [WiFiFlow.Step.searching, .connecting, .sending] {
+    _ = flow.begin(step)
+    #expect(!flow.canManageSavedTrusts(restarting: false))
+  }
+}
+
+@Test func rememberUsesLocalEligibilityWithoutAssociation() throws {
+  var flow = WiFiFlow()
+  let report = "GPS WiFi:off setup:0 wc:1 pc:1 ps:idle lt:open"
+  let credential = try #require(LocalTrustCredential(id: "09AF00C1", secret: String(repeating: "AB", count: 32)))
+  #expect(!flow.canRemember(report: report, authenticated: true, busy: false))
+  for step in [WiFiFlow.Step.networks, .success] {
+    _ = flow.begin(step)
+    for wifi in ["off", "on"] {
+      let status = report.replacingOccurrences(of: "WiFi:off", with: "WiFi:\(wifi)")
+      var trust = LocalTrustFlow()
+      var commands: [String] = []
+      if flow.canRemember(report: status, authenticated: true, busy: false),
+         let command = trust.begin(credential, report: status) { commands.append(command) }
+      #expect(commands == [credential.command])
+    }
+    #expect(!flow.canRemember(report: report, authenticated: false, busy: false))
+    #expect(!flow.canRemember(report: report, authenticated: true, busy: true))
+    for invalid in ["ps:idle": "ps:compare", "lt:open": "lt:saved", "wc:1": "wc:0"] {
+      let status = report.replacingOccurrences(of: invalid.key, with: invalid.value)
+      #expect(!flow.canRemember(report: status, authenticated: true, busy: false))
+    }
+  }
+}
+
 @Test func localTrustStatusRequiresOneExactSpaceSeparatedField() {
   #expect(LocalTrustStatus.parse("GPS lt:open setup:0") == .open)
   #expect(LocalTrustStatus.parse("lt:wait:000042 GPS") == .waiting("000042"))
@@ -200,17 +313,15 @@ import Testing
 @Test func silentStatus() {
   var queue = BenchQueue<String>()
   let first = queue.start(nil)
-  #expect(first && !queue.busy)
+  #expect(first && queue.busy)
   let tick = queue.start(nil)
   let tap = queue.start("sim")
   let duplicate = queue.start("ride")
   #expect(!tick && !tap && !duplicate && queue.busy)
   let next = queue.finish()
-  #expect(next == "sim")
-  let started = queue.start(next)
-  #expect(started && queue.busy)
-  let last = queue.finish()
-  #expect(last == nil && !queue.busy)
+  #expect(next == nil && !queue.busy)
+  #expect(queue.start("sim") && queue.busy)
+  #expect(queue.finish() == nil && !queue.busy)
 }
 
 @Test func scanBench() {
@@ -220,6 +331,51 @@ import Testing
   for bad in [qr + "X", "JP:09AF:ABCDEFGH2340", "JP:09AF:", "https://example.org"] {
     #expect(WiFiFlow.scan(bad, name) == nil)
   }
+}
+
+@Test func qrTargetUsesTheExactFreshlyAdvertisedIdentity() {
+  let target = WiFiFlow.qrTarget("JP:09AF:QWERTYUI")
+  #expect(target?.name == "PROV_JP09AF")
+  #expect(target?.proof == "QWERTYUI")
+  #expect(WiFiFlow.qrMatch(target, advertised: "PROV_JP09AF") == "QWERTYUI")
+  #expect(WiFiFlow.qrMatch(target, advertised: "PROV_JP09AE") == nil)
+  #expect(WiFiFlow.qrMatch(target, advertised: nil) == nil)
+}
+
+@Test func automaticLocalEnrollmentIsOnlyForAnExplicitNewAdd() {
+  for report in [
+    "GPS setup:0 wc:1 lt:open",
+    "GPS setup:1 wc:0 lt:open"
+  ] {
+    #expect(WiFiFlow.canAutomaticallyEnroll(report: report, source: .qr, authenticated: true, attempted: false))
+    #expect(WiFiFlow.canAutomaticallyEnroll(report: report, source: .manual, authenticated: true, attempted: false))
+  }
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .reconnect, authenticated: true, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .qr, authenticated: false, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:saved", source: .qr, authenticated: true, attempted: false))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:0 wc:1 lt:open", source: .qr, authenticated: true, attempted: true))
+  #expect(!WiFiFlow.canAutomaticallyEnroll(report: "setup:1 wc:1 lt:open", source: .qr, authenticated: true, attempted: false))
+}
+
+@Test func automaticLocalEnrollmentIsConsumedOnceAfterTheStatusQueueReleases() {
+  var enrollment = BenchAutoEnrollment()
+  var queue = BenchQueue<() -> Void>()
+  _ = queue.start({})
+  #expect(queue.busy)
+  #expect(enrollment.eligible(report: "setup:1 wc:0 lt:open", source: .qr, authenticated: true))
+  _ = queue.finish()
+  let first = enrollment.consume()
+  let second = enrollment.consume()
+  #expect(first)
+  #expect(second == false)
+}
+
+@Test func verifiedReconnectMarksLocalTrustTrustedBeforeProvisioning() throws {
+  let credential = try #require(LocalTrustCredential(id: "1234ABCD", secret: String(repeating: "C", count: 64)))
+  var trust = LocalTrustFlow(credential: credential)
+  #expect(!trust.isTrusted)
+  #expect(trust.resume(report: "GPS setup:1 wc:0 lt:trusted") == .trusted)
+  #expect(trust.isTrusted)
 }
 
 @Test func newQrAndManualBenchContractNormalizeBeforeSdk() {

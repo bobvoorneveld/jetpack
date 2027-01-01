@@ -3,6 +3,10 @@
 #include <cstdint>
 #include <string>
 #define PAIR_RUNTIME_HOST
+#include "../Jetpack/Diagnostics.h"
+namespace benchTLS {
+inline void event(uint8_t id,int32_t detail=0){diagnostics::record(0,id,detail,46,19);}
+}
 static unsigned signs, clears, stops, calls;
 static void (*task)(void*);
 static uint32_t clockMs;
@@ -39,4 +43,6 @@ int main(){
  assert(stops==1 && signs==1 && !busy());
  noMemory=true;assert(flow.start(1800000000,0));tick(0,true,false);
  assert(!busy() && flow.state==benchFlow::State::failed);
+ const auto& last=diagnostics::ring.events[diagnostics::ring.head-1];
+ assert(last.id==15 && last.freeKiB==46 && last.largestKiB==19);
 }
