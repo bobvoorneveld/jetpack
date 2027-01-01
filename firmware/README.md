@@ -1,14 +1,28 @@
 # First Mission bench firmware
 
-Refs #13, #33, #43, #44, #46 and #65. **v0.5.13 First Mission** starts in live GPS mode. When started with saved credentials, the secure BLE bench advertises `wc:1` in its status and accepts `woff` (disconnect without forgetting) and `won` (reconnect). Check `WiFi:on` for an assigned IP, not just command acceptance. Disconnect does not power down the radio.
+Refs #13, #33, #43, #44, #46, #65 and #79. **v0.5.17 First Mission diagnostics** starts in live GPS mode. An unpaired device starts its bounded Security2 BLE session and shows its QR automatically, without a BOOT press. When started with saved credentials, the secure BLE bench advertises `wc:1` in its status and accepts `woff` (disconnect without forgetting) and `won` (reconnect). Check `WiFi:on` for an assigned IP, not just command acceptance. Disconnect does not power down the radio.
 
 ## Local BLE trust
 
-The temporary Security2 QR remains the only bootstrap. Start it with a fresh BOOT press after release. Once Wi-Fi is configured and the live bench is idle, authenticated `jp-debug` status reports `lt:open`. The phone may then queue `trust:<8 uppercase hex ID>:<64 uppercase hex secret>`. The device displays the same six digits returned as `lt:wait:NNNNNN`. Compare both screens and press BOOT again within 45 seconds only when they match. `tstop`, disconnect, timeout, a concurrent control, or a stale command cancels the attempt.
+The temporary Security2 QR remains the only bootstrap. An unpaired device starts it automatically on the first live loop and keeps it bounded to 15 minutes. Once the authenticated `jp-debug` service is available, status reports `lt:open`, including before Wi-Fi provisioning with `setup:1 wc:0`. The phone may then queue `trust:<8 uppercase hex ID>:<64 uppercase hex secret>`. The device displays the same six digits returned as `lt:wait:NNNNNN`. Compare both screens and press BOOT again within 45 seconds only when they match. `tstop`, disconnect, timeout, a concurrent control, or a stale command cancels the attempt.
 
 The device stores only the ID and the Security2 SRP salt and verifier in the separate `jp_trust` NVS namespace. It never stores or logs the 64-character password. The record is write-once until physical revocation. A second writer cannot replace it, including while another write or erase is in progress. `lt:saved` means the write completed. After a successful physical BOOT confirmation and NVS save, the display shows `OPGESLAGEN`, `AUTOMATISCH`, `HERSTARTEN` for at least three seconds and the main loop restarts the ESP once. Release BOOT first. The restart waits while a Mission, replay, upload or server pairing is active, and no new control starts while it is pending. A disconnect does not cancel the saved state or the pending restart. Status remains readable as `lt:saved` during the grace period. Ordinary trusted startup, errors, cancellation and revocation do not schedule a restart. The physical confirmation must finish before the 15-minute bootstrap expires. The iPhone should reconnect to the trusted service after about five seconds. A request does not prove delivery. On receipt of `lt:saved`, stop polling and close the temporary connection. Run `python3 -B tests/check_trust_lifecycle.py` alongside the host tests.
 
-After restart, saved mode needs neither BOOT nor a Wi-Fi association. It advertises `PROV_JPT` followed by the saved eight-character ID and uses the saved Security2 verifier. It reports `lt:trusted`, draws no QR, remains available past the bootstrap timeout, and leaves GPS processing in the normal loop.
+## Trusted diagnostics log
+
+After Security2 has authenticated an actual saved trusted session, `log:0` returns the oldest records and `log:<cursor>` returns records at that positive decimal cursor. Each response is ASCII with no newline: `D1:<first>:<next>:<end>` followed by at most five `;<seconds>,<id>,<detail>,<freeKiB>,<largestKiB>` records. `seconds` wraps at 65536. Memory values saturate at 255 KiB. `next` is exclusive, and `end` is the current exclusive sequence. An empty result has `first=next=end`. A stale cursor returns `ERR`. `logclear` returns `CLEARED` and invalidates earlier cursors. The ring holds 100 records in less than 1024 bytes of RAM.
+
+Events cover boot, BLE and Wi-Fi transitions, trusted-session authentication, GPS fix changes, GPX playback, local pairing, worker failures, and HTTPS/TLS/HTTP outcomes. Errors and status codes are numeric. The log contains no credentials, addresses, network names, coordinates, payloads, identifiers or raw error text. Bootstrap BLE sessions cannot read or clear it, and disconnect invalidates the active encrypted session.
+
+Event IDs are fixed: `1` boot, `2`/`3` BLE up/down, `4` trusted, `5`/`6` Wi-Fi up/down, `7`/`8` GPS fix/lost, `9`/`10` GPX start/stop, `11` pair received, `12` accepted, `13` rejected, `14` task start, `15` task failed, `16` worker entered, `17` prepare failed, `18` HTTPS open, `19` open error, `20` TLS error, `21` HTTP write, `22` write error, `23` HTTP status, `24` read error, `25` response transport accepted, `26` response transport rejected, `27` pairing failed, `28` pairing expired, `29` proof sent, `30` cancelled, `31` Wi-Fi connect request, `32` Wi-Fi error, `33` HTTPS connected, and `34` TLS verify flags.
+
+Only at creation, allow up to five seconds of positive clock skew. Local pairing still ends within 300 seconds of starting or at the server deadline, whichever comes first. Expired replies remain invalid. Status and signed confirmation use the exact server timestamp.
+
+For a rejected HTTP 201 pairing reply, event 27 first records the first failed check: `1` clock, `2` schema, `3` expired, `4` more than 305 seconds away, `5` code, `6` fingerprint, `7` ID, or `8` secret. If `expiresAt` parsed, a second event 27 records `1000000 + delta`, where `delta` is `expiresAt - firmware UTC` clamped to ±86400 seconds. The generic terminal event 27 has detail `0`. These details contain no absolute time or secret.
+
+Boot events `35` and `36` report PSRAM total and free KiB; `37` reports map placement (1 external, 0 internal, -1 unavailable). The other memory columns are internal 8-bit heap measurements. The one-second USB heartbeat does not enter the ring. GPS fix changes are coalesced to at most one event per 30 seconds; short changes may be omitted. This does not throttle GPS acquisition.
+
+After restart, saved mode needs neither BOOT nor a Wi-Fi association. It advertises `PROV_JPT` followed by the saved eight-character ID and uses the saved Security2 verifier. It reports `lt:trusted`, draws no QR, remains available past the bootstrap timeout, and leaves GPS processing in the normal loop. If Wi-Fi is still unconfigured, the authenticated BLE service remains available for later Wi-Fi provisioning. After saving Wi-Fi, restart Jetpack before attempting a separate web link: the firmware checks for a saved network at startup, not during the provisioning session.
 
 To revoke only local phone trust, enter idle live mode and hold BOOT for five seconds. The TFT then asks `VERWIJDER TELEFOON?`. Release BOOT and press it again within ten seconds to confirm. Releasing after the initial hold does not delete anything. A timeout or server pairing cancels the prompt. This removes only `jp_trust/record`; it does not erase Wi-Fi, tracks, replay visits, or server state. Forgetting the Jetpack on the phone is a separate action and does not revoke the verifier on the Jetpack.
 
@@ -16,9 +30,9 @@ Temporary staging bench only: use iOS debug build 19 with automatic date and tim
 
 Send one command per line at 115200 baud with a newline or carriage return:
 
-With the BOOT button held after release, the bench starts one Security2 BLE session. A saved network produces `MODE_SAVED`; an unconfigured bench produces `MODE_PROVISIONING`. The proof has eight independent uppercase letters. The display groups them as `XXXX XXXX`, while SRP and the QR use the same eight letters without the display space. The canonical QR payload is `JP:<4 uppercase hex>:<8 uppercase letters>`.
+The bench starts one Security2 BLE session automatically when it is unpaired and in live mode. A saved network produces `MODE_SAVED`; an unconfigured bench produces `MODE_PROVISIONING`. The proof has eight independent uppercase letters. The display groups them as `XXXX XXXX`, while SRP and the QR use the same eight letters without the display space. The canonical QR payload is `JP:<4 uppercase hex>:<8 uppercase letters>`.
 
-BLE lifecycle diagnostics use fixed serial labels only: `BLE_CONNECTED`, `BLE_DISCONNECTED`, `SECURITY_OK`, `SECURITY_INVALID`, `SECURITY_MISMATCH`, `FIRST_STATUS`, `EXPIRED` and `SETUP_ERROR`, along with the mode labels above. They never include credentials, QR contents, addresses, network names, GPS coordinates, payload bytes or raw errors. The service expires after 15 minutes, clears the QR view and returns to the normal splash/status view. Security2, the one-session-per-boot guard and BOOT gating remain in force.
+BLE lifecycle diagnostics use fixed serial labels only: `BLE_CONNECTED`, `BLE_DISCONNECTED`, `SECURITY_OK`, `SECURITY_INVALID`, `SECURITY_MISMATCH`, `FIRST_STATUS`, `EXPIRED` and `SETUP_ERROR`, along with the mode labels above. They never include credentials, QR contents, addresses, network names, GPS coordinates, payload bytes or raw errors. The service expires after 15 minutes, clears the QR view and returns to the normal splash/status view. Security2, the one-session-per-boot guard and BOOT gating for local trust confirmation remain in force.
 
 - `sim` starts a synthetic five-metre-per-tick ride in RAM without a time limit. `pause` and `resume` exclude movement during a pause. `stop` ends the simulation; send `sim` again to start fresh.
 - `gps` returns to the live display. GPS diagnostics continue during simulation. Simulated points never establish a fix or enter a real track.
@@ -31,6 +45,31 @@ In `sim`, the centred Delta rides a repeating six-leg loop on a fixed synthetic 
 The cyan trail accumulates completed segments in a 48-bit RAM mask across laps. Starting a new simulation clears it. The renderer targets four phases per one-second sample with eased camera turns and transparent range text. It can lag by up to three phases. The nearest edge can still change suddenly. No extra fixes are generated.
 
 `NO SYNC` is literal: no persistent track storage, sync, Wi-Fi setup or hardware acceptance in this sketch.
+
+## Trusted discovery snapshots
+
+`Jetpack/DiscoverySnapshot.h` contains the first map-sync slice. A
+`SnapshotReceiver<Capacity>` keeps two fixed-size in-RAM slots and publishes a
+complete snapshot only after the trusted binding, generation, per-layer count,
+strict axial ordering, and supplied integrity result pass. Sparks and Sectors
+are independent sorted `(q,r)` lists of signed 32-bit cells. A zero-cell layer
+is valid. Generation `0` and non-increasing generations are rejected, including
+unchanged no-op snapshots. Interrupted, unauthorized, malformed, truncated,
+oversized, out-of-order, duplicate, or corrupt transfers leave the last
+published snapshot untouched. The receiver is noncopyable and performs no
+allocation. It does not merge with unsynced discoveries. This slice has no
+wire format or authentication protocol; its caller supplies the trusted
+binding and validated integrity result. Use one receiver per nonzero local
+binding handle on a single thread, abort on access loss, and destroy it and
+discard all borrowed views on owner change. Views expire at the next successful
+commit. This is not yet connected to the sketch, network or flash.
+
+Run the synthetic host test from `firmware` with:
+
+```sh
+d=$(mktemp -d) && clang++ -std=c++17 -Wall -Wextra -Werror -pedantic -fno-exceptions -fno-rtti \
+  tests/discovery_snapshot.cpp -o "$d/test" && "$d/test"
+```
 
 ## Authenticated BLE replay upload
 
@@ -74,7 +113,9 @@ Receiver UART1 uses 9600 baud, 8N1, RX GPIO4 and no TX pin on a freshly construc
 
 An incomplete NMEA frame expires after two seconds without another UART byte. A late newline cannot turn a frame buffered before the silence into a fresh GPS fix. The next `$` starts a new frame immediately, including when the millisecond clock wraps.
 
-Open `Jetpack/Jetpack.ino` in Arduino IDE; select **ESP32S3 Dev Module** and the existing USB-to-UART programming port. Compilation verified with `esp32:esp32:esp32s3`, Espressif core **4.0.0**, Adafruit GC9A01A **1.2.0**, GFX **2.0.1**, BusIO **1.17.4**. Existing packages were not changed. Default CLI board options were tested; this does not assert a GUI selection or physical upload.
+Open `Jetpack/Jetpack.ino` in Arduino IDE; select **ESP32S3 Dev Module**, **Flash Size: 16MB (128Mb)** and **PSRAM: OPI PSRAM** for the N16R8 module, then choose the existing USB-to-UART programming port. Compilation verified with `esp32:esp32:esp32s3`, Espressif core **4.0.0**, Adafruit GC9A01A **1.2.0**, GFX **2.0.1**, BusIO **1.17.4**. Existing packages were not changed. Default CLI board options were tested; this does not assert a GUI selection or physical upload.
+
+At startup, the packed 240x240 map raster allocates from PSRAM first. The firmware falls back to the internal heap when PSRAM is absent and leaves map drawing disabled if neither allocation succeeds. The startup report includes the measured PSRAM total, current free bytes and map placement. `simmap::ready()`, `simmap::placement()`, `simmap::psramTotal()`, `simmap::psramFree()` and `simmap::internalBytesSaved()` expose the values for later BLE diagnostics. On N16R8, successful PSRAM placement keeps all 28,800 map bytes out of internal RAM.
 
 Serial Monitor: **115200 baud**. The heartbeat separates accepted GGA/RMC/GSV sentences, ignored unsupported frames with valid checksums, and errors (including malformed or out-of-sequence frames). No raw NMEA or coordinates are logged.
 

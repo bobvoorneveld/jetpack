@@ -27,7 +27,7 @@ public:
     const char* secret() const { return s.token; }
     const char* lookup() const { return s.code; }
     const char* comparison() const { return s.digits; }
-    uint64_t expiry() const { return s.deadline; }
+    uint64_t expiry() const { return s.localDeadline; }
     void clear() { sodium_memzero(&s, sizeof s); }
 
     bool start(uint64_t utc) {
@@ -90,21 +90,42 @@ public:
         prepare(Cancel);
         return true;
     }
-    bool receive(int httpStatus, const char* json, uint64_t utc) {
+    bool receive(int httpStatus, const char* json, uint64_t utc,
+                 int32_t* failureDetail = nullptr, int32_t* expiryDelta = nullptr,
+                 bool* expiryParsed = nullptr) {
+        if (failureDetail) *failureDetail = 0;
+        if (expiryDelta) *expiryDelta = 0;
+        if (expiryParsed) *expiryParsed = false;
         if (s.op == Cancel) {
             bool ok = live(utc) && httpStatus == 204 && (!json || !*json);
             clear();
             return ok;
         }
         Reply reply;
+        bool parsed = false;
+        if (s.op == Create && httpStatus == 201) {
+            int32_t failure = 0;
+            if (!live(utc)) failure = 1; // clock
+            else if (!(parsed = reply.parse(json))) failure = 2; // schema
+            else {
+                if (expiryParsed) *expiryParsed = reply.deadline != 0;
+                failure = issued(reply, utc);
+                if (failure && reply.deadline && expiryDelta) *expiryDelta = clampedDelta(reply.deadline, utc);
+            }
+            if (failure) {
+                if (failureDetail) *failureDetail = failure;
+                clear();
+                return false;
+            }
+        }
         if (s.op == Confirm) {
             bool ok = live(utc) && httpStatus == 200 && reply.parse(json) && reply.fields == 1 &&
                       !strcmp(reply.state, "confirmed");
             clear(); // confirmation is not enrollment; only the approving user can finish
             return ok;
         }
-        if (!live(utc) || !reply.parse(json) ||
-            !((s.op == Create && httpStatus == 201 && issued(reply, utc)) ||
+        if (!live(utc) || (!parsed && !reply.parse(json)) ||
+            !((s.op == Create && httpStatus == 201 && parsed) ||
               (s.op == Status && httpStatus == 200 && status(reply)))) {
             clear();
             return false;
@@ -140,6 +161,16 @@ private:
 
     static bool numeric(const char* text, size_t n) {
         return strlen(text) == n && strspn(text, "0123456789") == n;
+    }
+
+    static int32_t clampedDelta(uint64_t expires, uint64_t utc) {
+        constexpr uint64_t limit = 86400;
+        if (expires >= utc) {
+            const uint64_t delta = expires - utc;
+            return static_cast<int32_t>(delta > limit ? limit : delta);
+        }
+        const uint64_t delta = utc - expires;
+        return -static_cast<int32_t>(delta > limit ? limit : delta);
     }
 
     // Flat P4 ASCII subset. Foundation may escape '/' in Base64 and URLs.
@@ -211,11 +242,11 @@ private:
         Byte id[16];
         char encoded[25];
         char request[160], token[45], code[9], digits[7];
-        uint64_t deadline, last;
+        uint64_t deadline, localDeadline, last;
     } s{};
 
     bool live(uint64_t utc) const {
-        return s.last && utc >= s.last && (!s.deadline || utc < s.deadline);
+        return s.last && utc >= s.last && (!s.localDeadline || utc < s.localDeadline);
     }
     bool available(uint64_t utc) {
         if (!live(utc)) { clear(); return false; }
@@ -235,19 +266,28 @@ private:
         strcpy(s.digits, r.digits);
         return true;
     }
-    bool issued(const Reply& r, uint64_t utc) {
+    int32_t issued(const Reply& r, uint64_t utc) {
+        constexpr uint64_t lifetime = 300, clockTolerance = 5;
         Byte secretBytes[32];
         char expected[45];
         encode(fingerprint, expected);
-        bool valid = r.fields == 5 && r.deadline > utc && r.deadline - utc <= 300 &&
-                     numeric(r.code, 8) && !strcmp(r.fp, expected) && decode(r.id, s.id) && decode(r.token, secretBytes);
+        int32_t failure = 0;
+        if (r.fields != 5 || !r.deadline) failure = 2; // schema
+        else if (r.deadline <= utc || utc - s.last >= lifetime) failure = 3; // expired
+        else if (r.deadline - utc > lifetime + clockTolerance) failure = 4; // too far
+        else if (!numeric(r.code, 8)) failure = 5; // code
+        else if (strcmp(r.fp, expected)) failure = 6; // fingerprint
+        else if (!decode(r.id, s.id)) failure = 7; // id
+        else if (!decode(r.token, secretBytes)) failure = 8; // secret
         sodium_memzero(secretBytes, sizeof secretBytes);
-        if (!valid) return false;
+        if (failure) return failure;
         strcpy(s.encoded, r.id);
         strcpy(s.token, r.token);
         strcpy(s.code, r.code);
-        s.deadline = r.deadline;
-        return true;
+        s.deadline = r.deadline; // Exact server value for status and signed confirmation.
+        // During Create, last is still the start time; live() ruled out clock rollback.
+        s.localDeadline = r.deadline - s.last > lifetime ? s.last + lifetime : r.deadline;
+        return 0;
     }
 };
 } // namespace benchPair
