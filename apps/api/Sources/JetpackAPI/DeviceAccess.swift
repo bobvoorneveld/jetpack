@@ -15,10 +15,10 @@ extension PairingTransaction {
             """).first else { return P4.unauthorized }
         let (owner, device, fingerprint, expiry) = try row.decode((UUID, UUID, Data, Int64).self)
         guard let binding = try await rows("""
-            SELECT public_key FROM public.devices WHERE id=\(device) AND user_id=\(owner)
+            SELECT id, public_key FROM public.devices WHERE id=\(device) AND user_id=\(owner)
                 AND fingerprint=\(fingerprint) AND revoked_at IS NULL FOR SHARE
             """).first else { return P4.unauthorized }
-        let key = try binding.decode(Data.self)
+        let (enrollment, key) = try binding.decode((UUID, Data).self)
         var message = Data("jetpack:p3:device-access:v1\0\(origin)\0".utf8) + fingerprint + nonce
         withUnsafeBytes(of: expiry.bigEndian) { message.append(contentsOf: $0) }
         guard key.count == 32,
@@ -38,7 +38,8 @@ extension PairingTransaction {
             try await rows("ROLLBACK TO SAVEPOINT issue_device_session")
             return P4.unauthorized
         }
-        return P4.json(["token": token, "expiresAt": try session.decode(Int64.self)])
+        return P4.json(["token": token, "expiresAt": try session.decode(Int64.self),
+                        "deviceId": enrollment.uuidString])
     }
 
     func challenge(_ input: [String: String], _ origin: String) async throws -> Response {

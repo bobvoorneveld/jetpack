@@ -152,35 +152,47 @@ def exercise(sql, running, enabled, request, headers, user, other):
         call('pairings/status', ref, d, 401)
         print('PASS P4 strict issuance, authenticated approval, Ed25519, restart and atomic ownership', flush=True)
 
-    def check_access():
-        def access_challenge():
-            start = int(time.time())
-            packet = call('devices/challenge', {'fingerprint': fp})
-            assert set(packet) == {'nonce', 'audience', 'expiresAt'}
-            assert len(b64decode(packet['nonce'])) == 32 and packet['audience'] == headers['Origin']
-            assert start + 60 <= packet['expiresAt'] <= int(time.time()) + 60
-            return packet
+    def access_challenge():
+        start = int(time.time())
+        packet = call('devices/challenge', {'fingerprint': fp})
+        assert set(packet) == {'nonce', 'audience', 'expiresAt'}
+        assert len(b64decode(packet['nonce'])) == 32 and packet['audience'] == headers['Origin']
+        assert start + 60 <= packet['expiresAt'] <= int(time.time()) + 60
+        return packet
 
+    def access_proof(packet, signer=key, context=b'jetpack:p3:device-access:v1'):
+        message = (context + b'\0' + packet['audience'].encode() + b'\0' + b64decode(fp)
+                   + b64decode(packet['nonce']) + packet['expiresAt'].to_bytes(8, 'big'))
+        return {'nonce': packet['nonce'], 'signature': b64(signer.sign(message))}
+
+    token_path = 'devices/token'
+    discoveries = '/v1/device/discoveries'
+
+    def exchange(signed, enrollment, owner):
+        start = time.time()
+        session_data = call(token_path, signed)
+        assert session_data.get('deviceId') == enrollment['deviceId'], 'P3 missing or mismatched enrollment deviceId'
+        assert set(session_data) == {'token', 'expiresAt', 'deviceId'}
+        token = session_data['token']
+        assert len(b64decode(token + '=', validate=True)) == 32
+        assert type(session_data['expiresAt']) is int
+        assert int(start) + 900 <= session_data['expiresAt'] <= int(time.time()) + 900
+        predicate = f"token_digest=decode('{hashlib.sha256(token.encode()).hexdigest()}', 'hex')"
+        assert sql(f"""SELECT count(*) FROM sessions WHERE {predicate} AND user_id='{owner}'
+                    AND device_id='{session_data['deviceId']}' AND revoked_at IS NULL
+                    AND extract(epoch FROM expires_at)={session_data['expiresAt']}""") == '1'
+        # A legacy consumer needs only the token, not a client-supplied device ID.
+        assert request('GET', discoveries, {'Authorization': 'Bearer ' + token})[0] == 200
+        return token, predicate
+
+    def check_access():
         packet = access_challenge()
         assert packet['nonce'] != access_challenge()['nonce']
         print('PASS P3 fresh enrolled device challenge', flush=True)
-        def access_proof(packet, signer=key, context=b'jetpack:p3:device-access:v1'):
-            message = (context + b'\0' + packet['audience'].encode() + b'\0' + b64decode(fp)
-                       + b64decode(packet['nonce']) + packet['expiresAt'].to_bytes(8, 'big'))
-            return {'nonce': packet['nonce'], 'signature': b64(signer.sign(message))}
-
-        token_path = 'devices/token'
         signed = access_proof(packet)
-        start = time.time()
-        session_data = call(token_path, signed)
-        assert set(session_data) == {'token', 'expiresAt'}
-        token = session_data['token']
-        assert len(b64decode(token + '=', validate=True)) == 32
-        assert int(start) + 900 <= session_data['expiresAt'] <= int(time.time()) + 900
-        predicate = f"token_digest=decode('{hashlib.sha256(token.encode()).hexdigest()}', 'hex')"
-        assert sql(f"""SELECT count(*) FROM sessions WHERE {predicate} AND user_id='{user}'
-                    AND device_id='{receipt['deviceId']}' AND revoked_at IS NULL
-                    AND extract(epoch FROM expires_at)={session_data['expiresAt']}""") == '1'
+        call(token_path, dict(signed, deviceId=str(uuid.uuid4())), expected=400)
+        call(token_path, dict(signed, signature='invalid'), expected=400)
+        token, predicate = exchange(signed, receipt, user)
         assert request('GET', '/v1/me', {'Authorization': 'Bearer ' + token})[0] == 401
         inventory(alice | {'Cookie': '__Host-jetpack=' + token}, 401)
         call(token_path, signed, expected=401)
@@ -239,11 +251,15 @@ def exercise(sql, running, enabled, request, headers, user, other):
         call('devices/challenge', {'fingerprint': b64(bytes(32))}, expected=429)
         sql('TRUNCATE pairing_attempts')
         print('PASS P3 separate source and fingerprint limits', flush=True)
-        outstanding = access_proof(access_challenge())
-        return predicate, outstanding, token_path
+        fresh, fresh_row = exchange(access_proof(access_challenge()), receipt, user)
+        assert fresh != token
+        sql(f"UPDATE sessions SET expires_at=now()-interval '1 second' WHERE {fresh_row}")
+        call('device/discoveries', None, {'Authorization': 'Bearer ' + fresh}, 401, 'GET')
+        print('PASS P3 exact session binding, token-only read, fresh enrollment continuity and expiry', flush=True)
+        return predicate, access_proof(access_challenge()), token
 
     with running(**enabled):
-        predicate, outstanding, token_path = check_access()
+        predicate, outstanding, token = check_access()
         route = 'devices/' + receipt['deviceId']
         call('pairings', create, expected=409)
         call(route, None, bob, 404, 'DELETE')
@@ -262,9 +278,6 @@ def exercise(sql, running, enabled, request, headers, user, other):
         call('devices/pair', ref, alice, 409)
         print('PASS P4 owner-only revocation closes device sessions without replay', flush=True)
 
-    if os.environ.get('JETPACK_P3_ONLY') == '1':
-        return
-
     def approve_new(who):
         current = issue()
         identity = {'id': current['id']}
@@ -272,6 +285,21 @@ def exercise(sql, running, enabled, request, headers, user, other):
         credentials = device(current)
         challenge = call('pairings/status', identity, credentials)
         return identity, credentials, proof(current, challenge)
+
+    sql('TRUNCATE pairing_attempts')
+    with running(**enabled):
+        ref, d, signed = approve_new(bob)
+        call('pairings/confirm', signed, d)
+        replacement = call('devices/pair', ref, bob, 201)
+        assert replacement['fingerprint'] == receipt['fingerprint']
+        assert uuid.UUID(replacement['deviceId']) != uuid.UUID(receipt['deviceId'])
+        exchange(access_proof(access_challenge()), replacement, other)
+        call('device/discoveries', None, {'Authorization': 'Bearer ' + token}, 401, 'GET')
+        call('devices/' + replacement['deviceId'], None, bob, 204, 'DELETE')
+        print('PASS P3 same key re-enrolled to another owner returns a new enrollment UUID', flush=True)
+
+    if os.environ.get('JETPACK_P3_ONLY') == '1':
+        return
 
     sql('TRUNCATE pairing_attempts')
     with running(**enabled):

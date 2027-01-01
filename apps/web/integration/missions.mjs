@@ -59,9 +59,9 @@ try {
     await page.getByRole('img', { name: 'All Mission routes' }).waitFor();
     await rows.click();
     assert.equal(await map.getAttribute('aria-label'), await rows.getAttribute('aria-label'));
-    for (const layer of ['Sparks', 'Sectors']) {
+    for (const [layer, label] of [['Sparks', '1 Spark visited'], ['Sectors', '1 Sector visited']]) {
       await button(layer).click();
-      await page.getByText(`1 ${layer} visited`, { exact: true }).waitFor();
+      await page.getByText(label, { exact: true }).waitFor();
       await map.locator('polygon.visited').waitFor();
       const lines = await map.locator('polyline').evaluateAll(nodes =>
         nodes.map(node => Array.from(node.points, p => [p.x, p.y])));

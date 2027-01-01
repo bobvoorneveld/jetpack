@@ -50,7 +50,7 @@ def enroll(post, reader, origin):
     return key.private_bytes_raw(), uuid.UUID(receipt['deviceId'])
 
 
-def boot(post, identity, origin, check_denials=False):
+def boot(post, identity, origin, device_id, check_denials=False):
     key = Ed25519PrivateKey.from_private_bytes(identity)
     fingerprint = hashlib.sha256(key.public_key().public_bytes_raw()).digest()
     start = {'fingerprint': b64encode(fingerprint).decode()}
@@ -64,7 +64,8 @@ def boot(post, identity, origin, check_denials=False):
     if check_denials:
         post('devices/token', proof, {'Authorization': ''}, 401)
     issued = post('devices/token', proof)
-    assert set(issued) == {'token', 'expiresAt'}
+    assert set(issued) == {'token', 'expiresAt', 'deviceId'}
+    assert uuid.UUID(issued['deviceId']) == device_id
     if check_denials:
         post('devices/token', proof, expected=401)
     return packet['nonce'], {'Authorization': 'Bearer ' + issued['token']}
@@ -149,7 +150,7 @@ def main():
                     assert set(reply) == {'nextOffset'} and type(reply['nextOffset']) is int
                     return reply['nextOffset']
 
-                nonce, bearer = boot(post, identity, origin, check_denials=True)
+                nonce, bearer = boot(post, identity, origin, device_id, check_denials=True)
                 assert append(bearer, 0, recording[:73]) == 73
                 assert exchange('GET', collection, reader)['missions'] == []
                 empty = struct.pack('<4sQII', b'JPD1', 1, 0, 0)
@@ -159,7 +160,7 @@ def main():
                 # Only the test observer remembers evidence of the old session, never the resume offset.
                 previous = hashlib.sha256(bearer['Authorization'].encode()).digest()
                 del bearer
-                fresh, bearer = boot(post, identity, origin)
+                fresh, bearer = boot(post, identity, origin, device_id)
                 assert fresh != nonce and hashlib.sha256(bearer['Authorization'].encode()).digest() != previous
                 scope = f"user_id='{user}' AND device_id='{device_id}' AND mission_id='{mission}'"
                 assert sql(f"SELECT byte_offset, encode(payload,'hex') FROM public.mission_chunks WHERE {scope}") == (
